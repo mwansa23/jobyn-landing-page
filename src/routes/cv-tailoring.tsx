@@ -294,13 +294,6 @@ function CvTailoringPage() {
     setBusy("generate");
     setError(null);
     try {
-      // Persist the current JD before generating so the backend uses the
-      // exact text visible to the user, even if they changed it after
-      // the last analysis run.
-      await apiRequest("/api/v1/tailoring/job-description/paste", {
-        method: "POST",
-        body: { text: jobDescription.trim() },
-      });
       const result = await generateTailoredCv({ jobDescription });
       setGeneratedCv(result);
     } catch (err) {
