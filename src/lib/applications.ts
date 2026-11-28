@@ -211,25 +211,51 @@ export async function analyzeCvAgainstJobDescription(input: {
   candidateId?: string;
   includeSuggestions?: boolean;
 }): Promise<TailoringResult> {
-  const payload: Record<string, unknown> = {
-    job_description: input.jobDescription,
-    jd: input.jobDescription,
-    jobDescription: input.jobDescription,
+  if (!input.jobDescription.trim()) {
+    throw new Error("Please enter a job description.");
+  }
+
+  // Save the job description first and capture the returned document ID.
+  // This ID is passed explicitly to the analyze endpoint so the backend uses
+  // exactly the JD the user just submitted, not whatever created_at ordering returns.
+  let jdDocumentId: string | null = null;
+  try {
+    const pasteResponse = await tryApiRoutes<Record<string, unknown>>(
+      [{
+        path: "/api/v1/tailoring/job-description/paste",
+        method: "POST",
+        body: { text: input.jobDescription.trim() },
+      }],
+      "Unable to save the job description.",
+    );
+    // The backend returns a TailoringDocument with an `id` field.
+    if (pasteResponse && typeof pasteResponse === "object" && typeof pasteResponse["id"] === "string") {
+      jdDocumentId = pasteResponse["id"];
+    }
+  } catch (err) {
+    // Re-throw if the paste itself failed; do not proceed with a stale JD.
+    throw err;
+  }
+
+  // Retrieve the CV document ID stored after the most recent CV upload.
+  let cvDocumentId: string | null = null;
+  try {
+    const stored = typeof window !== "undefined" ? window.sessionStorage.getItem("tailoring_cv_document_id") : null;
+    if (stored) cvDocumentId = stored;
+  } catch {
+    // sessionStorage unavailable — will fall back to backend latest
+  }
+
+  // Build the analyze payload with explicit document IDs when available.
+  // The backend uses these IDs (ownership-verified) instead of get_latest_*.
+  const analyzePayload: Record<string, unknown> = {
     include_suggestions: input.includeSuggestions ?? true,
   };
-
-  if (input.cvText && input.cvText.trim()) {
-    payload["cv_text"] = input.cvText;
-    payload["resume_text"] = input.cvText;
-    payload["cv"] = input.cvText;
-  }
-  if (input.candidateId) {
-    payload["candidate_id"] = input.candidateId;
-    payload["user_id"] = input.candidateId;
-  }
+  if (jdDocumentId) analyzePayload["jd_document_id"] = jdDocumentId;
+  if (cvDocumentId) analyzePayload["cv_document_id"] = cvDocumentId;
 
   const result = await tryApiRoutes<TailoringResult>(
-    [{ path: "/api/v1/tailoring/analyze", method: "POST", body: payload }],
+    [{ path: "/api/v1/tailoring/analyze", method: "POST", body: analyzePayload }],
     "Unable to analyze this CV against the job description.",
   );
 

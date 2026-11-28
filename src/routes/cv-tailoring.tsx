@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
-import { ApiError } from "@/lib/api";
+import { ApiError, apiRequest } from "@/lib/api";
 import {
   analyzeCvAgainstJobDescription,
   generateTailoredCv,
@@ -250,6 +250,15 @@ function CvTailoringPage() {
         setUploadProgress,
       );
       storeResumeResult(result);
+      // Store the CV document ID so the analyze call can pass it explicitly.
+      const uploadResult = result as unknown as Record<string, unknown>;
+      if (typeof uploadResult["id"] === "string") {
+        try {
+          window.sessionStorage.setItem("tailoring_cv_document_id", uploadResult["id"]);
+        } catch {
+          // sessionStorage unavailable — will fall back to backend latest
+        }
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to upload the CV.");
     }
@@ -285,6 +294,13 @@ function CvTailoringPage() {
     setBusy("generate");
     setError(null);
     try {
+      // Persist the current JD before generating so the backend uses the
+      // exact text visible to the user, even if they changed it after
+      // the last analysis run.
+      await apiRequest("/api/v1/tailoring/job-description/paste", {
+        method: "POST",
+        body: { text: jobDescription.trim() },
+      });
       const result = await generateTailoredCv({ jobDescription });
       setGeneratedCv(result);
     } catch (err) {
