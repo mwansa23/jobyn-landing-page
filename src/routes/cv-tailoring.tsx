@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   BadgeCheck,
   BriefcaseBusiness,
@@ -9,6 +10,7 @@ import {
   Download,
   FileText,
   Loader2,
+  RefreshCw,
   Sparkles,
   Upload,
   Wand2,
@@ -25,6 +27,7 @@ import {
   analyzeCvAgainstJobDescription,
   generateTailoredCv,
   downloadTailoredCvFile,
+  revalidateCv,
   saveVisualCvEdit,
   type TailoredCVRead,
   type TailoredCVSection,
@@ -53,6 +56,16 @@ type AnalysisSummary = {
   strengths: string[];
   gaps: string[];
 };
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+/** Strip the "Summary claim: '...'" / "Competency claim: '...'" prefix for display. */
+function stripClaimPrefix(claim: string): string {
+  return claim
+    .replace(/^(?:Summary|Competency|Experience)\s+claim:\s*/i, "")
+    .replace(/^'+|'+$/g, "")
+    .trim();
+}
 
 // ── CV section renderer ───────────────────────────────────────────────────────
 
@@ -88,7 +101,6 @@ function CVSectionView({ section }: { section: TailoredCVSection }) {
       </div>
       <div className="border-b border-border/50 mb-2" />
 
-      {/* Contact: render each line */}
       {section.type === "contact" && section.content && (
         <div className="space-y-0.5">
           {section.content.split("\n").map((line, i) =>
@@ -101,12 +113,10 @@ function CVSectionView({ section }: { section: TailoredCVSection }) {
         </div>
       )}
 
-      {/* Summary: single paragraph */}
       {section.type === "summary" && section.content && (
         <p className="text-sm text-foreground leading-relaxed">{section.content}</p>
       )}
 
-      {/* List-based sections */}
       {section.items && section.items.length > 0 && (
         <ul className="space-y-3">
           {section.items.map((item, idx) => {
@@ -164,7 +174,6 @@ function CVSectionView({ section }: { section: TailoredCVSection }) {
         </ul>
       )}
 
-      {/* Fallback: plain content */}
       {!section.items?.length && section.type !== "contact" && section.type !== "summary" && section.content && (
         <p className="text-sm text-foreground leading-relaxed">{section.content}</p>
       )}
@@ -172,55 +181,230 @@ function CVSectionView({ section }: { section: TailoredCVSection }) {
   );
 }
 
-// ── Validation warnings banner ────────────────────────────────────────────────
+// ── Issue Resolution Panel ────────────────────────────────────────────────────
 
-function ValidationWarnings({ cv }: { cv: TailoredCVRead }) {
+type IssueResolutionPanelProps = {
+  cv: TailoredCVRead;
+  revalidating: boolean;
+  onRecheck: () => void;
+  onJumpToSection: (sectionIndex: number, itemIndex?: number) => void;
+};
+
+function IssueResolutionPanel({
+  cv,
+  revalidating,
+  onRecheck,
+  onJumpToSection,
+}: IssueResolutionPanelProps) {
   const validation = cv.content.validation;
   if (!validation) return null;
 
-  if (!validation.is_valid && validation.unsupported_claims.length > 0) {
+  if (validation.is_valid && !validation.skipped) {
     return (
-      <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-destructive mb-1">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          {validation.unsupported_claims.length} unsupported claim
-          {validation.unsupported_claims.length !== 1 ? "s" : ""} detected
-        </div>
-        <ul className="pl-5 space-y-0.5">
-          {validation.unsupported_claims.map((c, i) => (
-            <li key={i} className="text-xs text-destructive list-disc">
-              <span className="font-medium">{c.section}:</span> {c.claim} — {c.detail}
-            </li>
-          ))}
-        </ul>
+      <div className="mb-4 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+        <CheckCircle2 className="h-4 w-4 shrink-0" />
+        {validation.validation_summary || "Ready to download — all claims are supported."}
       </div>
     );
   }
 
-  if (validation.warnings.length > 0) {
+  if (validation.skipped) {
     return (
       <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-amber-700 mb-1">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          {validation.warnings.length} item
-          {validation.warnings.length !== 1 ? "s" : ""} need confirmation
+        <div className="flex items-center gap-2 text-sm font-semibold text-amber-700">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          Validation skipped — please regenerate or re-edit to run a check before downloading.
         </div>
-        <ul className="pl-5 space-y-0.5">
-          {validation.warnings.map((w, i) => (
-            <li key={i} className="text-xs text-amber-700 list-disc">
-              {w.claim} — {w.detail}
-            </li>
-          ))}
-        </ul>
       </div>
     );
+  }
+
+  const claims = validation.unsupported_claims ?? [];
+  const warnings = validation.warnings ?? [];
+
+  if (claims.length === 0 && warnings.length === 0) {
+    return (
+      <div className="mb-4 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+        <CheckCircle2 className="h-4 w-4 shrink-0" />
+        {validation.validation_summary || "Ready to download."}
+      </div>
+    );
+  }
+
+  // Group unsupported claims by section name
+  const grouped: Record<string, typeof claims> = {};
+  for (const claim of claims) {
+    const key = claim.section || "General";
+    if (!grouped[key]) grouped[key] = [];
+    grouped[key].push(claim);
   }
 
   return (
-    <div className="mb-4 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-      <CheckCircle2 className="h-4 w-4 shrink-0" />
-      {validation.validation_summary}
+    <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50/60 p-3">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          Needs review — {claims.length} issue{claims.length !== 1 ? "s" : ""}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 text-xs border-amber-300 text-amber-800 hover:bg-amber-100"
+          onClick={onRecheck}
+          disabled={revalidating}
+        >
+          {revalidating ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3 w-3" />
+          )}
+          Re-check
+        </Button>
+      </div>
+
+      {/* Claims grouped by section */}
+      <div className="space-y-3">
+        {Object.entries(grouped).map(([sectionName, sectionClaims]) => (
+          <div key={sectionName}>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-700">
+              {sectionName}
+            </p>
+            <div className="space-y-2">
+              {sectionClaims.map((c, i) => {
+                const displayClaim = stripClaimPrefix(c.claim);
+                const isExperience =
+                  sectionName.toLowerCase().includes("experience") ||
+                  c.section.toLowerCase().includes("experience");
+                const isSummary =
+                  sectionName.toLowerCase().includes("summary") ||
+                  c.section.toLowerCase().includes("summary");
+                const isCompetency =
+                  sectionName.toLowerCase().includes("competenc") ||
+                  c.section.toLowerCase().includes("competenc");
+
+                return (
+                  <div
+                    key={i}
+                    className="rounded border-l-2 border-amber-400 bg-white pl-3 pr-2 py-2"
+                  >
+                    <p className="text-xs font-medium text-foreground">{displayClaim}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{c.detail}</p>
+                    <div className="mt-1.5">
+                      {isExperience && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-amber-700 hover:bg-amber-50"
+                          onClick={() => onJumpToSection(c.section_index, c.item_index)}
+                        >
+                          Edit bullet
+                        </Button>
+                      )}
+                      {isSummary && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-amber-700 hover:bg-amber-50"
+                          onClick={() => onJumpToSection(c.section_index)}
+                        >
+                          Edit summary
+                        </Button>
+                      )}
+                      {isCompetency && !isSummary && !isExperience && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-amber-700 hover:bg-amber-50"
+                          onClick={() => onJumpToSection(c.section_index)}
+                        >
+                          Edit competencies
+                        </Button>
+                      )}
+                      {!isExperience && !isSummary && !isCompetency && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-amber-700 hover:bg-amber-50"
+                          onClick={() => onJumpToSection(c.section_index)}
+                        >
+                          Edit section
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+
+        {/* Warnings (non-blocking) */}
+        {warnings.length > 0 && (
+          <div>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-600">
+              Warnings ({warnings.length})
+            </p>
+            <ul className="space-y-1 pl-2">
+              {warnings.map((w, i) => (
+                <li key={i} className="flex items-start gap-1.5 text-xs text-amber-700">
+                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                  {w.claim} — {w.detail}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+// ── Status badge ──────────────────────────────────────────────────────────────
+
+function StatusBadge({
+  cv,
+  busy,
+}: {
+  cv: TailoredCVRead | null;
+  busy: "analyze" | "generate" | "docx" | "pdf" | null;
+}) {
+  if (busy === "generate") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+        <Loader2 className="h-3 w-3 animate-spin" /> Writing your CV…
+      </span>
+    );
+  }
+  if (busy === "docx" || busy === "pdf") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+        <Loader2 className="h-3 w-3 animate-spin" /> Preparing download…
+      </span>
+    );
+  }
+  if (!cv) return null;
+
+  const validation = cv.content.validation;
+  if (!validation || (validation.is_valid && !validation.skipped)) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-700">
+        <CheckCircle2 className="h-3 w-3" /> Ready to download
+      </span>
+    );
+  }
+  if (validation.skipped) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-700">
+        <AlertTriangle className="h-3 w-3" /> Validation skipped
+      </span>
+    );
+  }
+  const issueCount = validation.unsupported_claims?.length ?? 0;
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-700">
+      <AlertCircle className="h-3 w-3" /> Needs review — {issueCount} issue{issueCount !== 1 ? "s" : ""}
+    </span>
   );
 }
 
@@ -238,6 +422,17 @@ function CvTailoringPage() {
   const [editSections, setEditSections] = useState<TailoredCVSection[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [revalidating, setRevalidating] = useState(false);
+
+  // Ref to the editor container for scrolling to a specific section
+  const editorRef = useRef<HTMLDivElement>(null);
+
+  const hasIssues =
+    generatedCv?.content.validation?.is_valid === false &&
+    !generatedCv.content.validation?.skipped &&
+    (generatedCv.content.validation?.unsupported_claims?.length ?? 0) > 0;
+
+  const issueCount = generatedCv?.content.validation?.unsupported_claims?.length ?? 0;
 
   const handleCvUpload = async (file: File) => {
     setCvFile(file);
@@ -250,13 +445,12 @@ function CvTailoringPage() {
         setUploadProgress,
       );
       storeResumeResult(result);
-      // Store the CV document ID so the analyze call can pass it explicitly.
       const uploadResult = result as unknown as Record<string, unknown>;
       if (typeof uploadResult["id"] === "string") {
         try {
           window.sessionStorage.setItem("tailoring_cv_document_id", uploadResult["id"]);
         } catch {
-          // sessionStorage unavailable — will fall back to backend latest
+          // sessionStorage unavailable
         }
       }
     } catch (err) {
@@ -311,7 +505,9 @@ function CvTailoringPage() {
       await downloadTailoredCvFile(generatedCv.id, format);
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : `Unable to download the CV as ${format.toUpperCase()}.`,
+        err instanceof ApiError
+          ? err.message
+          : `Unable to download the CV as ${format.toUpperCase()}.`,
       );
     } finally {
       setBusy(null);
@@ -321,7 +517,6 @@ function CvTailoringPage() {
   // ── Editing handlers ────────────────────────────────────────────────────
   const handleEditToggle = () => {
     if (!generatedCv) return;
-    // Deep-clone sections into editable state
     setEditSections(JSON.parse(JSON.stringify(generatedCv.content.sections)));
     setIsEditing(true);
     setSaveMsg(null);
@@ -353,7 +548,42 @@ function CvTailoringPage() {
     }
   };
 
-  // Update a section's content (for summary, contact, etc.)
+  // ── Re-check handler ────────────────────────────────────────────────────
+  const handleRecheck = async () => {
+    if (!generatedCv) return;
+    setRevalidating(true);
+    setError(null);
+    try {
+      const updated = await revalidateCv(generatedCv.id);
+      setGeneratedCv(updated);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Unable to revalidate the CV.");
+    } finally {
+      setRevalidating(false);
+    }
+  };
+
+  // ── Jump to section handler ─────────────────────────────────────────────
+  const handleJumpToSection = (sectionIndex: number, _itemIndex?: number) => {
+    if (!isEditing) {
+      handleEditToggle();
+    }
+    // Scroll to section after a tick (edit mode render)
+    setTimeout(() => {
+      const container = editorRef.current;
+      if (!container) return;
+      const sections = container.querySelectorAll("[data-section-index]");
+      const target = sections[sectionIndex] as HTMLElement | undefined;
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        target.style.outline = "2px solid #f59e0b";
+        setTimeout(() => {
+          target.style.outline = "";
+        }, 2000);
+      }
+    }, 150);
+  };
+
   const updateSectionContent = (idx: number, content: string) => {
     setEditSections((prev) => {
       const next = [...prev];
@@ -362,7 +592,6 @@ function CvTailoringPage() {
     });
   };
 
-  // Update a string item in a list section
   const updateSectionItem = (secIdx: number, itemIdx: number, value: string) => {
     setEditSections((prev) => {
       const next = [...prev];
@@ -373,8 +602,12 @@ function CvTailoringPage() {
     });
   };
 
-  // Update a bullet inside an experience item's details list
-  const updateExperienceBullet = (secIdx: number, itemIdx: number, bulletIdx: number, value: string) => {
+  const updateExperienceBullet = (
+    secIdx: number,
+    itemIdx: number,
+    bulletIdx: number,
+    value: string,
+  ) => {
     setEditSections((prev) => {
       const next = [...prev];
       const items = [...(next[secIdx].items ?? [])];
@@ -388,8 +621,12 @@ function CvTailoringPage() {
     });
   };
 
-  // Update a field inside an experience/education item
-  const updateExperienceField = (secIdx: number, itemIdx: number, field: string, value: string) => {
+  const updateExperienceField = (
+    secIdx: number,
+    itemIdx: number,
+    field: string,
+    value: string,
+  ) => {
     setEditSections((prev) => {
       const next = [...prev];
       const items = [...(next[secIdx].items ?? [])];
@@ -505,37 +742,61 @@ function CvTailoringPage() {
                 </p>
               )}
 
-              {/* Download buttons — only after CV generated */}
+              {/* Download section — gated on validation state */}
               {generatedCv && (
-                <div className="flex gap-3 pt-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    disabled={busy !== null}
-                    onClick={() => void handleDownload("docx")}
-                  >
-                    {busy === "docx" ? (
-                      <Loader2 className="mr-2 h-3 w-3 animate-spin" />
-                    ) : (
-                      <Download className="mr-2 h-3 w-3" />
-                    )}
-                    DOCX
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    disabled={busy !== null}
-                    onClick={() => void handleDownload("pdf")}
-                  >
-                    {busy === "pdf" ? (
-                      <Loader2 className="mr-2 h-3 w-3 animate-spin" />
-                    ) : (
-                      <Download className="mr-2 h-3 w-3" />
-                    )}
-                    PDF
-                  </Button>
+                <div className="pt-2">
+                  {hasIssues ? (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <p className="text-xs font-semibold text-amber-800 mb-1 flex items-center gap-1.5">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        Review required
+                      </p>
+                      <p className="text-xs text-amber-700 mb-2">
+                        {issueCount} issue{issueCount !== 1 ? "s" : ""} must be resolved before
+                        downloading. Use the Issue Panel on the right to fix them.
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full border-amber-300 text-amber-800 hover:bg-amber-100 text-xs"
+                        onClick={handleEditToggle}
+                        disabled={busy !== null || isEditing}
+                      >
+                        Fix {issueCount} issue{issueCount !== 1 ? "s" : ""} to download
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-3">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="flex-1"
+                        disabled={busy !== null}
+                        onClick={() => void handleDownload("docx")}
+                      >
+                        {busy === "docx" ? (
+                          <Loader2 className="mr-2 h-3 w-3 animate-spin" />
+                        ) : (
+                          <Download className="mr-2 h-3 w-3" />
+                        )}
+                        Download DOCX
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="flex-1"
+                        disabled={busy !== null}
+                        onClick={() => void handleDownload("pdf")}
+                      >
+                        {busy === "pdf" ? (
+                          <Loader2 className="mr-2 h-3 w-3 animate-spin" />
+                        ) : (
+                          <Download className="mr-2 h-3 w-3" />
+                        )}
+                        Download PDF
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -547,22 +808,26 @@ function CvTailoringPage() {
               <div className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-foreground">
                 <FileText className="h-4 w-4 text-primary" /> Preview
               </div>
-              {generatedCv && (
-                <span className="text-xs text-muted-foreground">
-                  Version {generatedCv.version_number} ·{" "}
-                  <span
-                    className={
-                      generatedCv.status === "accepted"
-                        ? "text-green-600"
-                        : generatedCv.status === "rejected"
-                          ? "text-destructive"
-                          : "text-amber-600"
-                    }
-                  >
-                    {generatedCv.status}
+              <div className="flex items-center gap-2">
+                {/* Status badge */}
+                <StatusBadge cv={generatedCv} busy={busy} />
+                {generatedCv && (
+                  <span className="text-xs text-muted-foreground">
+                    v{generatedCv.version_number} ·{" "}
+                    <span
+                      className={
+                        generatedCv.status === "accepted"
+                          ? "text-green-600"
+                          : generatedCv.status === "rejected"
+                            ? "text-destructive"
+                            : "text-amber-600"
+                      }
+                    >
+                      {generatedCv.status}
+                    </span>
                   </span>
-                </span>
-              )}
+                )}
+              </div>
             </div>
 
             {/* Analysis panel */}
@@ -618,8 +883,15 @@ function CvTailoringPage() {
               </div>
             )}
 
-            {/* Validation warnings */}
-            {generatedCv && !isEditing && <ValidationWarnings cv={generatedCv} />}
+            {/* Issue Resolution Panel — shown when not in edit mode */}
+            {generatedCv && !isEditing && (
+              <IssueResolutionPanel
+                cv={generatedCv}
+                revalidating={revalidating}
+                onRecheck={() => void handleRecheck()}
+                onJumpToSection={handleJumpToSection}
+              />
+            )}
 
             {/* Save message */}
             {saveMsg && (
@@ -646,7 +918,11 @@ function CvTailoringPage() {
             {isEditing && (
               <div className="mb-4 flex gap-2">
                 <Button size="sm" onClick={() => void handleSaveEdit()} disabled={saving}>
-                  {saving ? <Loader2 className="mr-2 h-3 w-3 animate-spin" /> : <CheckCircle2 className="mr-2 h-3 w-3" />}
+                  {saving ? (
+                    <Loader2 className="mr-2 h-3 w-3 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="mr-2 h-3 w-3" />
+                  )}
                   Save Changes
                 </Button>
                 <Button variant="outline" size="sm" onClick={handleCancelEdit} disabled={saving}>
@@ -657,11 +933,13 @@ function CvTailoringPage() {
 
             {/* Structured CV preview / editor */}
             {generatedCv ? (
-              <div className="rounded-xl border border-border/70 bg-gradient-to-br from-background to-primary/[0.02] p-6">
+              <div
+                ref={editorRef}
+                className="rounded-xl border border-border/70 bg-gradient-to-br from-background to-primary/[0.02] p-6"
+              >
                 {isEditing
-                  ? // ── Edit mode ──────────────────────────────────────────
-                    editSections.map((section, idx) => (
-                      <div key={idx} className="mb-5">
+                  ? editSections.map((section, idx) => (
+                      <div key={idx} data-section-index={idx} className="mb-5">
                         <h3 className="text-sm font-bold uppercase tracking-wide text-foreground mb-1">
                           {section.heading || `Section ${idx + 1}`}
                         </h3>
@@ -686,9 +964,11 @@ function CvTailoringPage() {
                           />
                         )}
 
-                        {/* Editable list sections (skills, education, certifications) */}
-                        {section.type !== "contact" && section.type !== "summary" && section.type !== "experience" &&
-                          (section.items ?? []).map((item, itemIdx) => (
+                        {/* Editable list sections (skills, competencies, education, certifications) */}
+                        {section.type !== "contact" &&
+                          section.type !== "summary" &&
+                          section.type !== "experience" &&
+                          (section.items ?? []).map((item, itemIdx) =>
                             typeof item === "string" ? (
                               <div key={itemIdx} className="mb-2">
                                 <Textarea
@@ -698,9 +978,8 @@ function CvTailoringPage() {
                                   rows={2}
                                 />
                               </div>
-                            ) : null
-                          ))
-                        }
+                            ) : null,
+                          )}
 
                         {/* Editable experience entries */}
                         {section.type === "experience" &&
@@ -708,7 +987,9 @@ function CvTailoringPage() {
                             if (typeof item !== "object" || item === null) return null;
                             const entry = item as Record<string, unknown>;
                             const title = String(entry["title"] ?? entry["role"] ?? "");
-                            const company = String(entry["company"] ?? entry["organisation"] ?? "");
+                            const company = String(
+                              entry["company"] ?? entry["organisation"] ?? "",
+                            );
                             const dates = String(entry["dates"] ?? entry["date"] ?? "");
                             const details = Array.isArray(entry["details"])
                               ? (entry["details"] as string[])
@@ -716,13 +997,19 @@ function CvTailoringPage() {
                                 ? (entry["bullets"] as string[])
                                 : [];
                             return (
-                              <div key={itemIdx} className="mb-4 rounded-lg border border-border/40 p-3">
+                              <div
+                                key={itemIdx}
+                                data-item-index={itemIdx}
+                                className="mb-4 rounded-lg border border-border/40 p-3"
+                              >
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
                                     <Label className="text-xs">Job title</Label>
                                     <Input
                                       value={title}
-                                      onChange={(e) => updateExperienceField(idx, itemIdx, "title", e.target.value)}
+                                      onChange={(e) =>
+                                        updateExperienceField(idx, itemIdx, "title", e.target.value)
+                                      }
                                       className="text-sm"
                                     />
                                   </div>
@@ -730,7 +1017,14 @@ function CvTailoringPage() {
                                     <Label className="text-xs">Company</Label>
                                     <Input
                                       value={company}
-                                      onChange={(e) => updateExperienceField(idx, itemIdx, "company", e.target.value)}
+                                      onChange={(e) =>
+                                        updateExperienceField(
+                                          idx,
+                                          itemIdx,
+                                          "company",
+                                          e.target.value,
+                                        )
+                                      }
                                       className="text-sm"
                                     />
                                   </div>
@@ -739,7 +1033,9 @@ function CvTailoringPage() {
                                   <Label className="text-xs">Dates</Label>
                                   <Input
                                     value={dates}
-                                    onChange={(e) => updateExperienceField(idx, itemIdx, "dates", e.target.value)}
+                                    onChange={(e) =>
+                                      updateExperienceField(idx, itemIdx, "dates", e.target.value)
+                                    }
                                     className="text-sm"
                                   />
                                 </div>
@@ -748,7 +1044,14 @@ function CvTailoringPage() {
                                     <Label className="text-xs">Bullet {bulletIdx + 1}</Label>
                                     <Textarea
                                       value={d}
-                                      onChange={(e) => updateExperienceBullet(idx, itemIdx, bulletIdx, e.target.value)}
+                                      onChange={(e) =>
+                                        updateExperienceBullet(
+                                          idx,
+                                          itemIdx,
+                                          bulletIdx,
+                                          e.target.value,
+                                        )
+                                      }
                                       className="min-h-10 text-sm"
                                       rows={2}
                                     />
@@ -756,15 +1059,12 @@ function CvTailoringPage() {
                                 ))}
                               </div>
                             );
-                          })
-                        }
+                          })}
                       </div>
                     ))
-                  : // ── Read-only mode ─────────────────────────────────────
-                    generatedCv.content.sections.map((section, idx) => (
+                  : generatedCv.content.sections.map((section, idx) => (
                       <CVSectionView key={idx} section={section} />
-                    ))
-                }
+                    ))}
                 {generatedCv.content.generation_notes && !isEditing && (
                   <p className="mt-4 text-xs text-muted-foreground italic border-t border-border/40 pt-3">
                     {generatedCv.content.generation_notes}

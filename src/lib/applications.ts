@@ -323,7 +323,15 @@ export type TailoredCVRead = {
     edit_summary?: string;
     validation?: {
       is_valid: boolean;
-      unsupported_claims: Array<{ section: string; claim: string; classification: string; detail: string }>;
+      skipped?: boolean;
+      unsupported_claims: Array<{
+        section: string;
+        section_index: number;
+        item_index?: number;
+        claim: string;
+        classification: string;
+        detail: string;
+      }>;
       warnings: Array<{ section: string; claim: string; classification: string; detail: string }>;
       findings: unknown[];
       validation_summary: string;
@@ -506,5 +514,18 @@ export async function saveVisualCvEdit(
   return apiRequest<TailoredCVRead>(
     `/api/v1/tailoring/cv/${encodeURIComponent(cvId)}/visual-edit`,
     { method: "POST", body: { sections } },
+  );
+}
+
+/**
+ * Explicitly re-run factual validation on an existing CV version.
+ *
+ * POST /api/v1/tailoring/cv/{cvId}/revalidate — updates the validation record
+ * in place (no new version created) and returns the updated TailoredCVRead.
+ */
+export async function revalidateCv(cvId: string): Promise<TailoredCVRead> {
+  return apiRequest<TailoredCVRead>(
+    `/api/v1/tailoring/cv/${encodeURIComponent(cvId)}/revalidate`,
+    { method: "POST" },
   );
 }
