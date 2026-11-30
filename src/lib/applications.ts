@@ -529,3 +529,64 @@ export async function revalidateCv(cvId: string): Promise<TailoredCVRead> {
     { method: "POST" },
   );
 }
+
+/**
+ * Fetch the user's latest tailored CV.
+ *
+ * GET /api/v1/tailoring/cv/tailored/latest — returns null if none exists
+ * (HTTP 404), throws on other errors.
+ */
+export async function fetchLatestTailoredCv(): Promise<TailoredCVRead | null> {
+  try {
+    return await apiRequest<TailoredCVRead>("/api/v1/tailoring/cv/tailored/latest");
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/**
+ * Build an ordered application PDF package.
+ *
+ * POST /api/v1/tailoring/application-package/build (multipart/form-data)
+ * Returns a Blob (binary PDF).
+ */
+export async function buildOrderedApplicationPackage(
+  formData: FormData,
+): Promise<{ blob: Blob; filename: string }> {
+  const { API_BASE_URL } = await import("./api");
+  const { getCurrentAccessToken } = await import("./supabase");
+
+  const token = await getCurrentAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/tailoring/application-package/build`,
+    { method: "POST", headers, body: formData },
+  );
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let detail = text;
+    try {
+      const json = JSON.parse(text) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      // keep raw text
+    }
+    throw new ApiError(
+      detail || `Failed to build application package (${response.status}).`,
+      response.status,
+    );
+  }
+
+  const blob = await response.blob();
+
+  // Extract filename from Content-Disposition header.
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filenameMatch = /filename="([^"]+)"/.exec(disposition);
+  const filename = filenameMatch ? filenameMatch[1] : "Application_Package.pdf";
+
+  return { blob, filename };
+}
