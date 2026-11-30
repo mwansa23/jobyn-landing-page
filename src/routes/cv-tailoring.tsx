@@ -997,6 +997,18 @@ function CvTailoringPage() {
                             ) : null,
                           )}
 
+                        {/* Fallback: other-type sections with content but no items (e.g. References "Available upon request.") */}
+                        {section.type === "other" &&
+                          !(section.items ?? []).length &&
+                          (section.content ?? "") !== "" && (
+                            <Textarea
+                              value={section.content ?? ""}
+                              onChange={(e) => updateSectionContent(idx, e.target.value)}
+                              className="min-h-10 text-sm"
+                              rows={Math.max(2, (section.content ?? "").split("\n").length)}
+                            />
+                          )}
+
                         {/* Editable experience entries */}
                         {section.type === "experience" &&
                           (section.items ?? []).map((item, itemIdx) => {
