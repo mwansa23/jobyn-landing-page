@@ -12,6 +12,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,7 @@ type SupportingDoc = {
   originalName: string;
   file: File;
   sizeBytes: number;
-  ext: "pdf" | "jpg" | "jpeg" | "png";
+  ext: "pdf" | "jpg" | "jpeg" | "png" | "docx";
   included: boolean;
 };
 
@@ -66,7 +67,7 @@ type GeneratedEntry = {
 
 type UploadEntry = {
   id: string;
-  type: "upload";
+  type: "upload" | "cv_upload" | "cover_letter_upload";
   name: string;
   included: boolean;
   uploadRef: SupportingDoc;
@@ -87,18 +88,24 @@ function formatBytes(bytes: number): string {
 function typeLabel(type: DocEntry["type"]): string {
   if (type === "cover_letter") return "Cover Letter";
   if (type === "cv") return "Tailored CV";
+  if (type === "cv_upload") return "Uploaded CV";
+  if (type === "cover_letter_upload") return "Uploaded Cover Letter";
   return "Upload";
 }
 
 function DocIcon({ type, ext }: { type: DocEntry["type"]; ext?: SupportingDoc["ext"] }) {
   if (type === "cover_letter") return <FileText className="h-4 w-4 text-primary" />;
   if (type === "cv") return <FileText className="h-4 w-4 text-green-600" />;
+  if (type === "cv_upload") return <FileText className="h-4 w-4 text-green-500" />;
+  if (type === "cover_letter_upload") return <FileText className="h-4 w-4 text-primary/70" />;
   if (ext === "jpg" || ext === "jpeg" || ext === "png")
     return <Image className="h-4 w-4 text-blue-500" />;
   return <FileText className="h-4 w-4 text-muted-foreground" />;
 }
 
-const SUPPORTED_EXTS = ["pdf", "jpg", "jpeg", "png"] as const;
+const SUPPORTED_EXTS = ["pdf", "jpg", "jpeg", "png", "docx"] as const;
+// Only PDF and DOCX accepted for CV/cover letter replacement
+const CV_EXTS = ["pdf", "docx"] as const;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -114,6 +121,9 @@ function ApplicationPackagePage() {
   const [docList, setDocList] = useState<DocEntry[]>([]);
   const [uploadedDocs, setUploadedDocs] = useState<SupportingDoc[]>([]);
 
+  // Track which generated entries have been removed so we can offer to restore them.
+  const [removedGenerated, setRemovedGenerated] = useState<Set<"cl" | "cv">>(new Set());
+
   const [busy, setBusy] = useState<"building" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
@@ -125,6 +135,9 @@ function ApplicationPackagePage() {
   const [editingName, setEditingName] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Hidden file inputs for CV and cover letter replacement
+  const cvReplaceInputRef = useRef<HTMLInputElement>(null);
+  const clReplaceInputRef = useRef<HTMLInputElement>(null);
 
   // On mount: check for tailored CV and load saved cover letter
   useEffect(() => {
@@ -169,7 +182,7 @@ function ApplicationPackagePage() {
     })();
   }, []);
 
-  // File upload handler
+  // File upload handler for supporting documents
   function handleFiles(files: FileList | null) {
     if (!files) return;
     const errors: string[] = [];
@@ -181,7 +194,7 @@ function ApplicationPackagePage() {
 
       if (!(SUPPORTED_EXTS as readonly string[]).includes(ext)) {
         errors.push(
-          `"${file.name}": unsupported type (${ext || "unknown"}). Use PDF, JPG, JPEG, or PNG.`,
+          `"${file.name}": unsupported type (${ext || "unknown"}). Use PDF, DOCX, JPG, JPEG, or PNG.`,
         );
         continue;
       }
@@ -215,6 +228,95 @@ function ApplicationPackagePage() {
       ]);
     }
     if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  // Handle CV or cover letter replacement upload
+  function handleReplaceFile(
+    files: FileList | null,
+    replaceType: "cv" | "cover_letter",
+    insertAfterGeneratedId: "cv" | "cl",
+  ) {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    const parts = file.name.split(".");
+    const ext = (parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "") as SupportingDoc["ext"];
+
+    if (!(CV_EXTS as readonly string[]).includes(ext)) {
+      setUploadErrors([
+        `"${file.name}": only PDF and DOCX are accepted for CV and cover letter replacements.`,
+      ]);
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setUploadErrors([`"${file.name}": file size exceeds the 10 MB limit.`]);
+      return;
+    }
+
+    setUploadErrors([]);
+
+    const newDoc: SupportingDoc = {
+      id: crypto.randomUUID(),
+      name: file.name,
+      originalName: file.name,
+      file,
+      sizeBytes: file.size,
+      ext,
+      included: true,
+    };
+
+    const uploadType: UploadEntry["type"] =
+      replaceType === "cv" ? "cv_upload" : "cover_letter_upload";
+
+    const newEntry: UploadEntry = {
+      id: newDoc.id,
+      type: uploadType,
+      name: file.name,
+      included: true,
+      uploadRef: newDoc,
+    };
+
+    setUploadedDocs((prev) => [...prev, newDoc]);
+
+    // Replace the generated entry in-place with the uploaded one, and mark it removed.
+    setDocList((prev) => {
+      const idx = prev.findIndex((e) => e.id === insertAfterGeneratedId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next.splice(idx, 1, newEntry);
+        return next;
+      }
+      return [...prev, newEntry];
+    });
+    setRemovedGenerated((prev) => new Set(prev).add(insertAfterGeneratedId));
+  }
+
+  // Restore a generated entry (CV or cover letter) back to the list.
+  function restoreGenerated(id: "cl" | "cv") {
+    const type = id === "cl" ? "cover_letter" : "cv";
+    const name = id === "cl" ? "Cover Letter" : "Tailored CV";
+    const entry: GeneratedEntry = { id, type, name, included: true };
+    setDocList((prev) => {
+      // Insert at beginning for cover letter, after cover letter for CV (if present).
+      if (id === "cl") return [entry, ...prev];
+      const clIdx = prev.findIndex((e) => e.id === "cl");
+      if (clIdx >= 0) {
+        const next = [...prev];
+        next.splice(clIdx + 1, 0, entry);
+        return next;
+      }
+      return [entry, ...prev];
+    });
+    setRemovedGenerated((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  // Remove a generated entry without deleting backend data.
+  function removeGenerated(id: "cl" | "cv") {
+    setDocList((prev) => prev.filter((e) => e.id !== id));
+    setRemovedGenerated((prev) => new Set(prev).add(id));
   }
 
   function moveUp(id: string) {
@@ -284,15 +386,28 @@ function ApplicationPackagePage() {
       formData.append("include_cv", hasCvIncluded && hasCv ? "true" : "false");
       if (cvId) formData.append("cv_id", cvId);
 
-      const orderList = docList.map((e) => ({
-        name: e.type === "upload" ? (e as UploadEntry).uploadRef.originalName : e.name,
-        type: e.type,
-        included: e.included,
-      }));
+      // Map cv_upload / cover_letter_upload → "upload" for the backend
+      // (the backend handles all uploaded files via _validate_and_convert_supporting_doc).
+      const orderList = docList.map((e) => {
+        const backendType =
+          e.type === "cv_upload" || e.type === "cover_letter_upload" ? "upload" : e.type;
+        return {
+          name: e.type === "upload" || e.type === "cv_upload" || e.type === "cover_letter_upload"
+            ? (e as UploadEntry).uploadRef.originalName
+            : e.name,
+          type: backendType,
+          included: e.included,
+        };
+      });
       formData.append("document_order", JSON.stringify(orderList));
 
       for (const entry of docList) {
-        if (entry.type === "upload" && entry.included) {
+        if (
+          (entry.type === "upload" ||
+            entry.type === "cv_upload" ||
+            entry.type === "cover_letter_upload") &&
+          entry.included
+        ) {
           const up = entry as UploadEntry;
           formData.append("supporting_documents", up.uploadRef.file, up.uploadRef.originalName);
         }
@@ -314,10 +429,33 @@ function ApplicationPackagePage() {
   }
 
   const includedDocs = docList.filter((e) => e.included);
+  const isGeneratedEntry = (e: DocEntry): e is GeneratedEntry =>
+    e.type === "cover_letter" || e.type === "cv";
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <Navbar />
+      {/* Hidden file inputs for replacement uploads */}
+      <input
+        ref={cvReplaceInputRef}
+        type="file"
+        accept=".pdf,.docx"
+        className="sr-only"
+        onChange={(e) => {
+          handleReplaceFile(e.target.files, "cv", "cv");
+          if (cvReplaceInputRef.current) cvReplaceInputRef.current.value = "";
+        }}
+      />
+      <input
+        ref={clReplaceInputRef}
+        type="file"
+        accept=".pdf,.docx"
+        className="sr-only"
+        onChange={(e) => {
+          handleReplaceFile(e.target.files, "cover_letter", "cl");
+          if (clReplaceInputRef.current) clReplaceInputRef.current.value = "";
+        }}
+      />
       <main className="flex-1">
         <section className="border-b border-border/60 bg-gradient-to-b from-primary/[0.04] to-background">
           <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16 lg:px-8">
@@ -345,18 +483,44 @@ function ApplicationPackagePage() {
                 </p>
               )}
 
+              {/* Restore buttons for removed generated entries */}
+              {(removedGenerated.has("cl") || removedGenerated.has("cv")) && (
+                <div className="flex flex-wrap gap-2">
+                  {removedGenerated.has("cl") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-2"
+                      onClick={() => restoreGenerated("cl")}
+                    >
+                      <Plus className="h-4 w-4" /> Add Tailored Cover Letter
+                    </Button>
+                  )}
+                  {removedGenerated.has("cv") && hasCv && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-2"
+                      onClick={() => restoreGenerated("cv")}
+                    >
+                      <Plus className="h-4 w-4" /> Add Tailored CV
+                    </Button>
+                  )}
+                </div>
+              )}
+
               {/* Upload card */}
               <Card className="p-5">
                 <Label className="mb-1 block text-sm font-semibold">Supporting Documents</Label>
                 <p className="mb-3 text-xs text-muted-foreground">
                   Certificates, transcripts, recommendation letters, and other supporting
-                  materials. Accepted: PDF, JPG, JPEG, PNG — max 10 MB each.
+                  materials. Accepted: PDF, DOCX, JPG, JPEG, PNG — max 10 MB each.
                 </p>
                 <input
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.jpg,.jpeg,.png"
+                  accept=".pdf,.docx,.jpg,.jpeg,.png"
                   className="sr-only"
                   onChange={(e) => handleFiles(e.target.files)}
                 />
@@ -383,11 +547,15 @@ function ApplicationPackagePage() {
                   <p className="mb-1 text-sm font-semibold text-foreground">Document Order</p>
                   <p className="mb-4 text-xs text-muted-foreground">
                     Use arrows to reorder. Toggle the checkbox to include or exclude. Click the pencil to rename.
+                    Generated documents can be replaced with your own file or removed without deleting the original.
                   </p>
                   <ul className="space-y-2">
                     {docList.map((entry, idx) => {
                       const isEditing = editingId === entry.id;
-                      const up = entry.type === "upload" ? (entry as UploadEntry) : null;
+                      const up = entry.type === "upload" || entry.type === "cv_upload" || entry.type === "cover_letter_upload"
+                        ? (entry as UploadEntry)
+                        : null;
+                      const isGenerated = isGeneratedEntry(entry);
                       return (
                         <li
                           key={entry.id}
@@ -438,7 +606,33 @@ function ApplicationPackagePage() {
                             <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => startRename(entry)} aria-label="Rename">
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
-                            {entry.type === "upload" && (
+                            {isGenerated && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                                title="Replace with your own file (PDF or DOCX)"
+                                aria-label="Replace with upload"
+                                onClick={() => {
+                                  if (entry.id === "cv") cvReplaceInputRef.current?.click();
+                                  else clReplaceInputRef.current?.click();
+                                }}
+                              >
+                                <Upload className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                            {isGenerated && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                                aria-label="Remove"
+                                onClick={() => removeGenerated(entry.id as "cl" | "cv")}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                            {!isGenerated && (
                               <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-destructive hover:text-destructive" onClick={() => removeUpload(entry.id)} aria-label="Remove">
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -486,7 +680,9 @@ function ApplicationPackagePage() {
                 ) : (
                   <ol className="space-y-1.5">
                     {includedDocs.map((entry, i) => {
-                      const up = entry.type === "upload" ? (entry as UploadEntry) : null;
+                      const up = entry.type === "upload" || entry.type === "cv_upload" || entry.type === "cover_letter_upload"
+                        ? (entry as UploadEntry)
+                        : null;
                       return (
                         <li key={entry.id} className="flex items-center gap-2 text-sm">
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
