@@ -47,6 +47,16 @@ export function getMe(): Promise<CurrentUser> {
   return fetchCurrentUser();
 }
 
+/**
+ * Fetch the current user via the admin-protected endpoint.
+ * Unlike getMe(), this hits GET /api/v1/admin/me which is guarded by
+ * require_admin, causing ADMIN_EMAILS bootstrap to fire on first access
+ * for users whose DB role hasn't been promoted yet.
+ */
+export function getAdminMe(): Promise<CurrentUser> {
+  return apiRequest<CurrentUser>("/api/v1/admin/me", { method: "GET", auth: "required" });
+}
+
 export function previewCsv(file: File, columnMapping?: Record<string, string>) {
   const fd = new FormData();
   fd.append("file", file);

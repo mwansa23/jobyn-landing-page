@@ -17,7 +17,7 @@ import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { isAuthenticated } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
-import { getMe } from "@/lib/admin-csv";
+import { getAdminMe } from "@/lib/admin-csv";
 import { fetchPlatformStats, type PlatformStats } from "@/lib/admin";
 
 export const Route = createFileRoute("/admin")({
@@ -48,7 +48,18 @@ function AdminPage() {
           setLoading(false);
           return;
         }
-        const me = await getMe();
+        let me;
+        try {
+          me = await getAdminMe();
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 403) {
+            setSignedIn(true);
+            setIsAdmin(false);
+            setLoading(false);
+            return;
+          }
+          throw err;
+        }
         if (me.role !== "admin") {
           setSignedIn(true);
           setIsAdmin(false);

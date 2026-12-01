@@ -32,7 +32,7 @@ import { ApiError } from "@/lib/api";
 import {
   describeCsvError,
   downloadTemplate,
-  getMe,
+  getAdminMe,
   importCsv,
   listImports,
   previewCsv,
@@ -135,7 +135,7 @@ function AdminVacanciesPage() {
           setAccess("signed-out");
           return;
         }
-        return getMe()
+        return getAdminMe()
           .then((me) => {
             if (active) setAccess(me.role === "admin" && me.is_active ? "admin" : "forbidden");
           })
