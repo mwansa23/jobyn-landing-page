@@ -10,7 +10,6 @@ import {
   RefreshCw,
   ShieldAlert,
   Upload,
-  X,
 } from "lucide-react";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
@@ -28,25 +27,17 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
 import { isAuthenticated } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import {
   describeCsvError,
-  getImport,
+  downloadTemplate,
   getMe,
   importCsv,
   listImports,
   previewCsv,
   validateCsvFile,
   type CsvHistoryItem,
-  type CsvImportDetail,
   type CsvImportResult,
   type CsvPreview,
 } from "@/lib/admin-csv";
@@ -78,16 +69,6 @@ function fmtBytes(n: number) {
 function fmtDate(s: string) {
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? s : d.toLocaleString();
-}
-function actionBadge(action: string) {
-  const a = action.toLowerCase();
-  if (a.includes("create") || a === "new")
-    return <Badge className="bg-emerald text-emerald-foreground">New</Badge>;
-  if (a.includes("update")) return <Badge>Update</Badge>;
-  if (a.includes("dup")) return <Badge variant="secondary">Duplicate</Badge>;
-  if (a.includes("reject") || a.includes("invalid"))
-    return <Badge variant="destructive">Rejected</Badge>;
-  return <Badge variant="outline">{action || "—"}</Badge>;
 }
 function statusBadge(s: string) {
   const v = s.toLowerCase();
@@ -241,8 +222,31 @@ function AdminVacanciesPage() {
 
 function AdminWorkspace() {
   const [historyKey, setHistoryKey] = useState(0);
+
+  const handleDownloadTemplate = async () => {
+    try {
+      const response = await downloadTemplate();
+      if (!response.ok) return;
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "jobyn-job-import-template.csv";
+      anchor.click();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      // silently ignore
+    }
+  };
+
   return (
     <div className="space-y-8">
+      <div className="flex justify-end">
+        <Button variant="outline" size="sm" onClick={() => void handleDownloadTemplate()}>
+          <FileSpreadsheet className="mr-2 h-4 w-4" />
+          Download template
+        </Button>
+      </div>
       <UploadPanel onImported={() => setHistoryKey((k) => k + 1)} />
       <HistoryPanel refreshKey={historyKey} />
     </div>
@@ -255,7 +259,6 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<"preview" | "import" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expired, setExpired] = useState(false);
   const [preview, setPreview] = useState<CsvPreview | null>(null);
   const [mappingText, setMappingText] = useState("");
   const [previewMapping, setPreviewMapping] = useState<Record<string, string> | null>(null);
@@ -272,7 +275,6 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
     setPreviewAt(null);
     setResult(null);
     setError(null);
-    setExpired(false);
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -285,7 +287,6 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
       }
       setBusy("preview");
       setError(null);
-      setExpired(false);
       setPreview(null);
       setResult(null);
       setPreviewMapping(null);
@@ -326,12 +327,11 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
     setBusy("import");
     setError(null);
     try {
-      const r = await importCsv(file, preview.confirmation_token, previewMapping ?? undefined);
+      const r = await importCsv(file, previewMapping ?? undefined);
       setResult(r);
       setPreview(null);
       onImported();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) setExpired(true);
       setError(describeCsvError(e, "import"));
     } finally {
       setBusy(null);
@@ -345,27 +345,49 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
           <CheckCircle2 className="h-6 w-6 text-emerald" />
           <div>
             <h2 className="text-xl font-semibold text-foreground">Import complete</h2>
-            <p className="text-sm text-muted-foreground">
-              {result.filename} · recorded {fmtDate(result.created_at)}
-            </p>
+            <p className="text-sm text-muted-foreground">{result.filename}</p>
           </div>
-          <div className="ml-auto">{statusBadge(result.status)}</div>
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">
-          Batch ID: <span className="font-mono">{result.batch_id}</span>
-        </p>
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Stat label="Rows submitted" value={result.rows_submitted} />
-          <Stat label="Rows valid" value={result.rows_valid} />
-          <Stat label="Jobs created" value={result.jobs_created} tone="good" />
-          <Stat label="Jobs updated" value={result.jobs_updated} tone="warn" />
-          <Stat label="Duplicates skipped" value={result.duplicates_skipped} />
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <Stat label="Rows processed" value={result.rows_processed} />
+          <Stat label="Imported" value={result.rows_imported} tone="good" />
+          <Stat label="Duplicates skipped" value={result.rows_skipped_duplicates} />
           <Stat
             label="Rows rejected"
             value={result.rows_rejected}
             tone={result.rows_rejected ? "bad" : undefined}
           />
+          <Stat
+            label="Rows failed"
+            value={result.rows_failed}
+            tone={result.rows_failed ? "bad" : undefined}
+          />
         </div>
+        {result.errors.length > 0 && (
+          <div className="mt-4">
+            <p className="text-sm font-medium text-destructive">
+              Row errors ({result.errors.length})
+            </p>
+            <div className="mt-2 max-h-48 overflow-auto rounded-lg border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Row</TableHead>
+                    <TableHead>Errors</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {result.errors.map((er, i) => (
+                    <TableRow key={`${er.row}-${i}`}>
+                      <TableCell>{er.row}</TableCell>
+                      <TableCell className="text-sm">{er.errors.join("; ")}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        )}
         <div className="mt-6 flex justify-end">
           <Button onClick={reset}>
             <Upload className="mr-2 h-4 w-4" />
@@ -446,7 +468,6 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
               setPreview(null);
               setPreviewMapping(null);
               setPreviewAt(null);
-              setExpired(false);
             }}
             placeholder={'{"Position": "title", "Employer": "company"}'}
             aria-describedby="csv-column-mapping-help"
@@ -474,16 +495,8 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
       {error && (
         <Alert variant="destructive" className="mt-4">
           <AlertCircle className="h-4 w-4" />
-          <AlertTitle>{expired ? "Preview expired" : "Something went wrong"}</AlertTitle>
-          <AlertDescription>
-            {error}
-            {expired && file && (
-              <Button size="sm" variant="outline" className="mt-2" onClick={() => runPreview(file)}>
-                <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                Preview again
-              </Button>
-            )}
-          </AlertDescription>
+          <AlertTitle>Something went wrong</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
 
@@ -498,14 +511,13 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
             {previewAt && (
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Clock className="h-3.5 w-3.5" />
-                Preview expires around{" "}
-                {new Date(previewAt.getTime() + 30 * 60_000).toLocaleTimeString()} (~30 min)
+                Previewed at {previewAt.toLocaleTimeString()}
               </p>
             )}
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <Stat label="Rows detected" value={preview.rows_detected} />
+            <Stat label="Total rows" value={preview.total_rows} />
             <Stat label="Ready to import" value={preview.ready_to_import} tone="good" />
             <Stat label="Valid rows" value={preview.valid_rows} />
             <Stat
@@ -513,21 +525,8 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
               value={preview.invalid_rows}
               tone={preview.invalid_rows ? "bad" : undefined}
             />
-            <Stat label="Duplicate rows" value={preview.duplicate_rows} />
+            <Stat label="Duplicates" value={preview.duplicates} />
           </div>
-
-          {preview.unmapped_columns.length > 0 && (
-            <div>
-              <p className="text-sm font-medium text-foreground">Unmapped columns (ignored)</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {preview.unmapped_columns.map((c) => (
-                  <Badge key={c} variant="outline">
-                    {c}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          )}
 
           {preview.errors.length > 0 && (
             <div>
@@ -539,18 +538,14 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Row</TableHead>
-                      <TableHead>Field</TableHead>
-                      <TableHead>Issue</TableHead>
+                      <TableHead>Errors</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {preview.errors.map((er, i) => (
-                      <TableRow key={`${er.row}-${er.field}-${i}`}>
+                      <TableRow key={`${er.row}-${i}`}>
                         <TableCell>{er.row}</TableCell>
-                        <TableCell>
-                          <Badge variant="destructive">{er.field}</Badge>
-                        </TableCell>
-                        <TableCell className="text-sm">{er.message}</TableCell>
+                        <TableCell className="text-sm">{er.errors.join("; ")}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -559,63 +554,13 @@ function UploadPanel({ onImported }: { onImported: () => void }) {
             </div>
           )}
 
-          <div>
-            <p className="text-sm font-medium text-foreground">
-              Preview records ({preview.records.length})
-            </p>
-            <div className="mt-2 max-h-96 overflow-auto rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Row</TableHead>
-                    <TableHead>Action</TableHead>
-                    <TableHead>Title</TableHead>
-                    <TableHead>Company</TableHead>
-                    <TableHead>Location</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Apply link</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {preview.records.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={7} className="text-center text-sm text-muted-foreground">
-                        No importable records.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {preview.records.map((r) => (
-                    <TableRow key={r.row}>
-                      <TableCell>{r.row}</TableCell>
-                      <TableCell>{actionBadge(r.existing_action)}</TableCell>
-                      <TableCell className="font-medium">{r.title}</TableCell>
-                      <TableCell>{r.company}</TableCell>
-                      <TableCell>{r.location}</TableCell>
-                      <TableCell className="text-xs">
-                        {r.source_name}
-                        <span className="block text-muted-foreground">{r.source_url_domain}</span>
-                      </TableCell>
-                      <TableCell>
-                        {r.application_url_present ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald" aria-label="Present" />
-                        ) : (
-                          <X className="h-4 w-4 text-muted-foreground" aria-label="Missing" />
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-
           <div className="flex flex-wrap justify-end gap-3">
             <Button variant="outline" onClick={reset} disabled={busy === "import"}>
               Cancel / Choose another file
             </Button>
             <Button
-              onClick={confirm}
-              disabled={busy !== null || expired || preview.ready_to_import === 0}
+              onClick={() => void confirm()}
+              disabled={busy !== null || preview.ready_to_import === 0}
             >
               {busy === "import" ? (
                 <>
@@ -637,7 +582,6 @@ function HistoryPanel({ refreshKey }: { refreshKey: number }) {
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<CsvHistoryItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -670,14 +614,14 @@ function HistoryPanel({ refreshKey }: { refreshKey: number }) {
             <TableHeader>
               <TableRow>
                 <TableHead>Time</TableHead>
+                <TableHead>Administrator</TableHead>
                 <TableHead>File</TableHead>
-                <TableHead>Rows</TableHead>
+                <TableHead>Total</TableHead>
                 <TableHead>Imported</TableHead>
-                <TableHead>Updated</TableHead>
                 <TableHead>Duplicates</TableHead>
                 <TableHead>Rejected</TableHead>
+                <TableHead>Failed</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -689,22 +633,20 @@ function HistoryPanel({ refreshKey }: { refreshKey: number }) {
                 </TableRow>
               )}
               {items.map((it) => (
-                <TableRow key={it.batch_id}>
+                <TableRow key={it.id}>
                   <TableCell className="whitespace-nowrap text-xs">
-                    {fmtDate(it.created_at)}
+                    {fmtDate(it.timestamp)}
                   </TableCell>
-                  <TableCell className="max-w-48 truncate">{it.filename}</TableCell>
-                  <TableCell>{it.row_count}</TableCell>
-                  <TableCell>{it.imported_count}</TableCell>
-                  <TableCell>{it.updated_count}</TableCell>
-                  <TableCell>{it.duplicate_count}</TableCell>
-                  <TableCell>{it.rejected_count}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {it.administrator ?? "—"}
+                  </TableCell>
+                  <TableCell className="max-w-48 truncate">{it.filename ?? "—"}</TableCell>
+                  <TableCell>{it.total_rows}</TableCell>
+                  <TableCell>{it.imported_rows}</TableCell>
+                  <TableCell>{it.duplicate_rows}</TableCell>
+                  <TableCell>{it.rejected_rows}</TableCell>
+                  <TableCell>{it.failed_rows}</TableCell>
                   <TableCell>{statusBadge(it.status)}</TableCell>
-                  <TableCell>
-                    <Button size="sm" variant="ghost" onClick={() => setDetailId(it.batch_id)}>
-                      Details
-                    </Button>
-                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -732,104 +674,6 @@ function HistoryPanel({ refreshKey }: { refreshKey: number }) {
           </Button>
         </div>
       </div>
-      <DetailDialog batchId={detailId} onClose={() => setDetailId(null)} />
     </Card>
-  );
-}
-
-function DetailDialog({ batchId, onClose }: { batchId: string | null; onClose: () => void }) {
-  const [detail, setDetail] = useState<CsvImportDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!batchId) return;
-    let alive = true;
-    setDetail(null);
-    setError(null);
-    getImport(batchId)
-      .then((d) => alive && setDetail(d))
-      .catch(
-        (e) =>
-          alive &&
-          setError(
-            e instanceof ApiError && e.status === 404
-              ? "Import batch not found."
-              : describeCsvError(e, "load"),
-          ),
-      );
-    return () => {
-      alive = false;
-    };
-  }, [batchId]);
-
-  return (
-    <Dialog open={!!batchId} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Import details</DialogTitle>
-          <DialogDescription className="font-mono text-xs">{batchId}</DialogDescription>
-        </DialogHeader>
-        {error && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        {!detail && !error && <Skeleton className="h-40 w-full" />}
-        {detail && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-sm">
-              <span className="truncate font-medium text-foreground">{detail.filename}</span>
-              {statusBadge(detail.status)}
-            </div>
-            <p className="text-xs text-muted-foreground">Recorded {fmtDate(detail.created_at)}</p>
-            <div className="grid grid-cols-3 gap-3">
-              <Stat label="Rows" value={detail.row_count} />
-              <Stat label="Valid" value={detail.valid_count} />
-              <Stat label="Imported" value={detail.imported_count} tone="good" />
-              <Stat label="Updated" value={detail.updated_count} tone="warn" />
-              <Stat label="Duplicates" value={detail.duplicate_count} />
-              <Stat
-                label="Rejected"
-                value={detail.rejected_count}
-                tone={detail.rejected_count ? "bad" : undefined}
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Row errors retained: {detail.errors_retained ? "Yes" : "No"}
-            </p>
-            <div>
-              <p className="text-sm font-medium text-foreground">
-                Sources / observations ({detail.sources.length})
-              </p>
-              <div className="mt-2 max-h-64 space-y-2 overflow-auto">
-                {detail.sources.length === 0 && (
-                  <p className="text-sm text-muted-foreground">No source records.</p>
-                )}
-                {detail.sources.map((s, i) => (
-                  <dl
-                    key={i}
-                    className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg border p-3 text-xs"
-                  >
-                    {Object.entries(s).map(([k, v]) => (
-                      <div key={k} className="contents">
-                        <dt className="text-muted-foreground">{k.replace(/_/g, " ")}</dt>
-                        <dd className="break-all text-foreground">
-                          {v === null || v === undefined
-                            ? "—"
-                            : typeof v === "object"
-                              ? JSON.stringify(v)
-                              : String(v)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }

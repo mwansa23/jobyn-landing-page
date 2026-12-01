@@ -31,59 +31,20 @@ export type AdminApplication = {
   [key: string]: unknown;
 };
 
-async function tryAdminRoute<T>(routes: string[], fallbackMessage: string): Promise<T> {
-  let lastError: unknown;
+export type PlatformStats = {
+  total_users: number;
+  active_users: number;
+  admin_users: number;
+  total_jobs: number;
+  active_jobs: number;
+  total_applications: number;
+  cv_tailoring_sessions: number;
+  tailored_cvs_generated: number;
+  csv_imports_total: number;
+};
 
-  for (const route of routes) {
-    try {
-      return await apiRequest<T>(route);
-    } catch (error) {
-      lastError = error;
-      const status = error instanceof ApiError ? error.status : 0;
-      if (![404, 405].includes(status)) throw error;
-    }
-  }
-
-  if (lastError instanceof ApiError) throw lastError;
-  throw new ApiError(fallbackMessage, 500, lastError);
-}
-
-export async function fetchAdminJobs(limit = 50): Promise<AdminJob[]> {
-  const data = await tryAdminRoute<{ items?: AdminJob[]; data?: AdminJob[]; jobs?: AdminJob[] }>(
-    [`/api/v1/admin/jobs?limit=${limit}`, `/api/v1/jobs?limit=${limit}`],
-    "Unable to load job data.",
-  );
-
-  const list = data.items ?? data.data ?? data.jobs ?? [];
-  return Array.isArray(list) ? list : [];
-}
-
-export async function fetchAdminCandidates(limit = 50): Promise<AdminCandidate[]> {
-  const data = await tryAdminRoute<{
-    items?: AdminCandidate[];
-    data?: AdminCandidate[];
-    candidates?: AdminCandidate[];
-  }>(
-    [`/api/v1/admin/candidates?limit=${limit}`, `/api/v1/candidates?limit=${limit}`],
-    "Unable to load candidate data.",
-  );
-
-  const list = data.items ?? data.data ?? data.candidates ?? [];
-  return Array.isArray(list) ? list : [];
-}
-
-export async function fetchAdminApplications(limit = 50): Promise<AdminApplication[]> {
-  const data = await tryAdminRoute<{
-    items?: AdminApplication[];
-    data?: AdminApplication[];
-    applications?: AdminApplication[];
-  }>(
-    [`/api/v1/admin/applications?limit=${limit}`, `/api/v1/applications?limit=${limit}`],
-    "Unable to load application data.",
-  );
-
-  const list = data.items ?? data.data ?? data.applications ?? [];
-  return Array.isArray(list) ? list : [];
+export async function fetchPlatformStats(): Promise<PlatformStats> {
+  return apiRequest<PlatformStats>("/api/v1/admin/stats");
 }
 
 export async function exportAdminCsv(): Promise<Response> {

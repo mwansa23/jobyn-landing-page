@@ -1,63 +1,49 @@
 /** Admin CSV vacancy import — thin client over the real FastAPI endpoints. */
-import { apiRequest, ApiError } from "./api";
+import { apiRequest, ApiError, API_BASE_URL } from "./api";
 import { fetchCurrentUser, type CurrentUser } from "./auth";
+import { getCurrentAccessToken } from "./supabase";
 
-export type CsvRowError = { row: number; field: string; message: string };
-export type CsvPreviewRecord = {
-  row: number;
-  title: string;
-  company: string;
-  location: string;
-  source_name: string;
-  source_url_domain: string;
-  application_url_present: boolean;
-  existing_action: string;
-};
+export type CsvRowError = { row: number; errors: string[] };
+
 export type CsvPreview = {
   filename: string;
-  rows_detected: number;
+  total_rows: number;
   valid_rows: number;
   invalid_rows: number;
-  duplicate_rows: number;
+  duplicates: number;
   ready_to_import: number;
-  confirmation_token: string;
-  records: CsvPreviewRecord[];
   errors: CsvRowError[];
-  unmapped_columns: string[];
 };
+
 export type CsvImportResult = {
-  batch_id: string;
   filename: string;
-  rows_submitted: number;
-  rows_valid: number;
-  jobs_created: number;
-  jobs_updated: number;
-  duplicates_skipped: number;
+  rows_processed: number;
+  rows_imported: number;
+  rows_skipped_duplicates: number;
   rows_rejected: number;
-  status: string;
-  created_at: string;
+  rows_failed: number;
+  errors: CsvRowError[];
 };
+
 export type CsvHistoryItem = {
-  batch_id: string;
-  created_at: string;
-  filename: string;
-  row_count: number;
-  valid_count: number;
-  imported_count: number;
-  updated_count: number;
-  duplicate_count: number;
-  rejected_count: number;
+  id: string;
+  administrator: string | null;
+  filename: string | null;
+  timestamp: string;
+  total_rows: number;
+  imported_rows: number;
+  duplicate_rows: number;
+  rejected_rows: number;
+  failed_rows: number;
   status: string;
 };
-export type CsvImportDetail = CsvHistoryItem & {
-  sources: Record<string, unknown>[];
-  errors_retained: boolean;
-};
+
+export type CsvImportDetail = CsvHistoryItem;
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
-const BASE = "/api/v1/admin/jobs/csv";
+const BASE = "/api/v1/admin/jobs/import";
 
-export function getMe() {
+export function getMe(): Promise<CurrentUser> {
   return fetchCurrentUser();
 }
 
@@ -70,26 +56,28 @@ export function previewCsv(file: File, columnMapping?: Record<string, string>) {
   return apiRequest<CsvPreview>(`${BASE}/preview`, { method: "POST", formData: fd });
 }
 
-export function importCsv(
-  file: File,
-  confirmationToken: string,
-  columnMapping?: Record<string, string>,
-) {
+export function importCsv(file: File, columnMapping?: Record<string, string>) {
   const fd = new FormData();
   fd.append("file", file);
-  fd.append("confirmation_token", confirmationToken);
   if (columnMapping && Object.keys(columnMapping).length > 0) {
     fd.append("column_mapping", JSON.stringify(columnMapping));
   }
-  return apiRequest<CsvImportResult>(`${BASE}/import`, { method: "POST", formData: fd });
+  return apiRequest<CsvImportResult>(`${BASE}`, { method: "POST", formData: fd });
 }
 
-export function listImports(limit: number, offset: number) {
-  return apiRequest<CsvHistoryItem[]>(`${BASE}/imports?limit=${limit}&offset=${offset}`);
+export function listImports(limit?: number, offset?: number) {
+  const params = new URLSearchParams();
+  if (limit !== undefined) params.set("limit", String(limit));
+  if (offset !== undefined) params.set("offset", String(offset));
+  const qs = params.toString();
+  return apiRequest<CsvHistoryItem[]>(`${BASE}/history${qs ? `?${qs}` : ""}`);
 }
 
-export function getImport(batchId: string) {
-  return apiRequest<CsvImportDetail>(`${BASE}/imports/${encodeURIComponent(batchId)}`);
+export async function downloadTemplate(): Promise<Response> {
+  const token = await getCurrentAccessToken();
+  return fetch(`${API_BASE_URL}${BASE}/template`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
 }
 
 /** Client-side checks only (type/empty/size); all business validation stays on the backend. */
@@ -110,8 +98,6 @@ export function describeCsvError(err: unknown, phase: "preview" | "import" | "lo
       return "Your session has expired. Please sign in again.";
     case 403:
       return "Administrator access is required for vacancy imports.";
-    case 409:
-      return "This preview has expired or the file has changed. Please preview the file again before importing.";
     case 413:
       return "The file is too large for the server. Maximum size is 5 MiB.";
     case 400:
