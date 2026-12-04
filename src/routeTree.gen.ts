@@ -21,7 +21,7 @@ import { Route as MatchesRouteImport } from './routes/matches'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as SnapshotRouteImport } from './routes/snapshot'
 import { Route as UploadRouteImport } from './routes/upload'
-import { Route as AdminVacanciesRouteImport } from './routes/admin.vacancies'
+import { Route as AdminVacanciesRouteImport } from './routes/admin_.vacancies'
 import { Route as SitemapXmlRouteImport } from './routes/sitemap.xml'
 
 const IndexRoute = IndexRouteImport.update({
@@ -85,9 +85,9 @@ const UploadRoute = UploadRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminVacanciesRoute = AdminVacanciesRouteImport.update({
-  id: '/vacancies',
-  path: '/vacancies',
-  getParentRoute: () => AdminRoute,
+  id: '/admin_/vacancies',
+  path: '/admin/vacancies',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapXmlRoute = SitemapXmlRouteImport.update({
   id: '/sitemap/xml',
@@ -97,7 +97,7 @@ const SitemapXmlRoute = SitemapXmlRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/admin': typeof AdminRouteWithChildren
+  '/admin': typeof AdminRoute
   '/application-package': typeof ApplicationPackageRoute
   '/applications': typeof ApplicationsRoute
   '/auth': typeof AuthRoute
@@ -113,7 +113,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/admin': typeof AdminRouteWithChildren
+  '/admin': typeof AdminRoute
   '/application-package': typeof ApplicationPackageRoute
   '/applications': typeof ApplicationsRoute
   '/auth': typeof AuthRoute
@@ -130,7 +130,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/admin': typeof AdminRouteWithChildren
+  '/admin': typeof AdminRoute
   '/application-package': typeof ApplicationPackageRoute
   '/applications': typeof ApplicationsRoute
   '/auth': typeof AuthRoute
@@ -141,7 +141,7 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/snapshot': typeof SnapshotRoute
   '/upload': typeof UploadRoute
-  '/admin/vacancies': typeof AdminVacanciesRoute
+  '/admin_/vacancies': typeof AdminVacanciesRoute
   '/sitemap/xml': typeof SitemapXmlRoute
 }
 export interface FileRouteTypes {
@@ -191,13 +191,13 @@ export interface FileRouteTypes {
     | '/profile'
     | '/snapshot'
     | '/upload'
-    | '/admin/vacancies'
+    | '/admin_/vacancies'
     | '/sitemap/xml'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  AdminRoute: typeof AdminRouteWithChildren
+  AdminRoute: typeof AdminRoute
   ApplicationPackageRoute: typeof ApplicationPackageRoute
   ApplicationsRoute: typeof ApplicationsRoute
   AuthRoute: typeof AuthRoute
@@ -208,6 +208,7 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   SnapshotRoute: typeof SnapshotRoute
   UploadRoute: typeof UploadRoute
+  AdminVacanciesRoute: typeof AdminVacanciesRoute
   SitemapXmlRoute: typeof SitemapXmlRoute
 }
 
@@ -297,12 +298,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UploadRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/admin/vacancies': {
-      id: '/admin/vacancies'
-      path: '/vacancies'
+    '/admin_/vacancies': {
+      id: '/admin_/vacancies'
+      path: '/admin/vacancies'
       fullPath: '/admin/vacancies'
       preLoaderRoute: typeof AdminVacanciesRouteImport
-      parentRoute: typeof AdminRoute
+      parentRoute: typeof rootRouteImport
     }
     '/sitemap/xml': {
       id: '/sitemap/xml'
@@ -314,19 +315,9 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface AdminRouteChildren {
-  AdminVacanciesRoute: typeof AdminVacanciesRoute
-}
-
-const AdminRouteChildren: AdminRouteChildren = {
-  AdminVacanciesRoute: AdminVacanciesRoute,
-}
-
-const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  AdminRoute: AdminRouteWithChildren,
+  AdminRoute: AdminRoute,
   ApplicationPackageRoute: ApplicationPackageRoute,
   ApplicationsRoute: ApplicationsRoute,
   AuthRoute: AuthRoute,
@@ -337,6 +328,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   SnapshotRoute: SnapshotRoute,
   UploadRoute: UploadRoute,
+  AdminVacanciesRoute: AdminVacanciesRoute,
   SitemapXmlRoute: SitemapXmlRoute,
 }
 export const routeTree = rootRouteImport

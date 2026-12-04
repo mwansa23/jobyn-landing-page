@@ -42,7 +42,7 @@ import {
   type CsvPreview,
 } from "@/lib/admin-csv";
 
-export const Route = createFileRoute("/admin/vacancies")({
+export const Route = createFileRoute("/admin_/vacancies")({
   head: () => ({
     meta: [
       { title: "Vacancy CSV Import — Jobyn AI Admin" },
