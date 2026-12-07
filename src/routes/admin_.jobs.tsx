@@ -508,6 +508,16 @@ function EditForm({ vacancy, onSaved, onCancel }: EditFormProps) {
   const handleSave = async () => {
     setSaving(true);
     setSaveError(null);
+    if (fields.title.trim() === "") {
+      setSaveError("Title is required.");
+      setSaving(false);
+      return;
+    }
+    if (fields.company_name.trim() === "") {
+      setSaveError("Company is required.");
+      setSaving(false);
+      return;
+    }
     // Build patch with only changed fields
     const patch: Record<string, unknown> = {};
     const keys = Object.keys(fields) as (keyof EditFields)[];
