@@ -141,6 +141,11 @@ function AdminPage() {
                 </h1>
               </div>
               <div className="flex flex-wrap gap-3">
+                <Link to="/admin/jobs">
+                  <Button>
+                    <Briefcase className="mr-2 h-4 w-4" /> Vacancy management
+                  </Button>
+                </Link>
                 <Link to="/admin/vacancies">
                   <Button>
                     <ArrowUpRight className="mr-2 h-4 w-4" /> Vacancy import

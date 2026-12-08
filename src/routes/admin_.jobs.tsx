@@ -19,6 +19,13 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isAuthenticated } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
@@ -505,6 +512,10 @@ function EditForm({ vacancy, onSaved, onCancel }: EditFormProps) {
     if (key === "company_logo_url") setLogoError(false);
   };
 
+  const setEnumValue = (key: "employment_type" | "category", value: string) => {
+    setFields((prev) => ({ ...prev, [key]: value }));
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSaveError(null);
@@ -551,8 +562,20 @@ function EditForm({ vacancy, onSaved, onCancel }: EditFormProps) {
         <LabelledInput label="Title *" value={fields.title} onChange={set("title")} />
         <LabelledInput label="Company *" value={fields.company_name} onChange={set("company_name")} />
         <LabelledInput label="Location" value={fields.location} onChange={set("location")} />
-        <LabelledInput label="Employment type" value={fields.employment_type} onChange={set("employment_type")} />
-        <LabelledInput label="Category" value={fields.category} onChange={set("category")} />
+        <LabelledEnumSelect
+          label="Employment type"
+          value={fields.employment_type}
+          options={EMPLOYMENT_TYPES}
+          labels={EMPLOYMENT_TYPE_LABELS}
+          onChange={(v) => setEnumValue("employment_type", v)}
+        />
+        <LabelledEnumSelect
+          label="Category"
+          value={fields.category}
+          options={JOB_CATEGORIES}
+          labels={CATEGORY_LABELS}
+          onChange={(v) => setEnumValue("category", v)}
+        />
         <LabelledInput label="Apply URL" value={fields.external_url} onChange={set("external_url")} />
         <div className="sm:col-span-2">
           <LabelledInput
@@ -609,6 +632,115 @@ function EditForm({ vacancy, onSaved, onCancel }: EditFormProps) {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+// Exact backend enum values (backend/models/enums.py).
+const EMPLOYMENT_TYPES: readonly string[] = [
+  "full_time",
+  "part_time",
+  "contract",
+  "internship",
+  "freelance",
+];
+
+const JOB_CATEGORIES: readonly string[] = [
+  "accounting_finance",
+  "administration",
+  "agriculture",
+  "business_management",
+  "customer_service",
+  "education",
+  "engineering",
+  "healthcare",
+  "human_resources",
+  "ict_technology",
+  "legal",
+  "marketing_communications",
+  "ngo_development",
+  "project_management",
+  "research",
+  "sales",
+  "security",
+  "skilled_trades",
+  "internships_graduate",
+  "other",
+];
+
+const EMPLOYMENT_TYPE_LABELS: Record<string, string> = {
+  full_time: "Full time",
+  part_time: "Part time",
+  contract: "Contract",
+  internship: "Internship",
+  freelance: "Freelance",
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  accounting_finance: "Accounting & Finance",
+  administration: "Administration",
+  agriculture: "Agriculture",
+  business_management: "Business & Management",
+  customer_service: "Customer Service",
+  education: "Education",
+  engineering: "Engineering",
+  healthcare: "Healthcare",
+  human_resources: "Human Resources",
+  ict_technology: "ICT & Technology",
+  legal: "Legal",
+  marketing_communications: "Marketing & Communications",
+  ngo_development: "NGO & Development",
+  project_management: "Project Management",
+  research: "Research",
+  sales: "Sales",
+  security: "Security",
+  skilled_trades: "Skilled Trades",
+  internships_graduate: "Internships & Graduate",
+  other: "Other",
+};
+
+// Sentinel for the "(none)" option; maps to an empty string in the edit state
+// so the existing empty-string-to-null PATCH semantics apply.
+const ENUM_NONE = "__none__";
+
+function LabelledEnumSelect({
+  label,
+  value,
+  options,
+  labels,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: readonly string[];
+  labels: Record<string, string>;
+  onChange: (value: string) => void;
+}) {
+  const isKnown = value === "" || options.includes(value);
+  return (
+    <div>
+      <label className="block text-xs font-medium text-foreground mb-1">{label}</label>
+      <Select
+        value={value === "" ? ENUM_NONE : value}
+        onValueChange={(v) => onChange(v === ENUM_NONE ? "" : v)}
+      >
+        <SelectTrigger>
+          <SelectValue placeholder="(none)" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ENUM_NONE}>(none)</SelectItem>
+          {options.map((option) => (
+            <SelectItem key={option} value={option}>
+              {labels[option] ?? option}
+            </SelectItem>
+          ))}
+          {!isKnown && (
+            <SelectItem value={value} disabled>
+              {value} (unrecognised value)
+            </SelectItem>
+          )}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
 
 function LabelledInput({
   label,
