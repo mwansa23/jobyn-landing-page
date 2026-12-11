@@ -1,6 +1,8 @@
 /** Admin vacancy management — PATCH / DELETE / restore client functions. */
 import { apiRequest } from "./api";
 
+export type ModerationStatus = "pending" | "approved" | "rejected";
+
 export type AdminVacancy = {
   id: string;
   title: string;
@@ -30,6 +32,7 @@ export type AdminVacancy = {
   deadline: string | null;
   last_verified: string | null;
   ingestion_status: string | null;
+  moderation_status: ModerationStatus;
 };
 
 export type AdminVacancyList = {
@@ -40,11 +43,18 @@ export type AdminVacancyList = {
 };
 
 export async function listAdminVacancies(
-  params: { q?: string; is_active?: boolean; offset?: number; limit?: number } = {},
+  params: {
+    q?: string;
+    is_active?: boolean;
+    moderation_status?: ModerationStatus;
+    offset?: number;
+    limit?: number;
+  } = {},
 ): Promise<AdminVacancyList> {
   const qs = new URLSearchParams();
   if (params.q) qs.set("q", params.q);
   if (params.is_active !== undefined) qs.set("is_active", String(params.is_active));
+  if (params.moderation_status !== undefined) qs.set("moderation_status", params.moderation_status);
   if (params.offset !== undefined) qs.set("offset", String(params.offset));
   if (params.limit !== undefined) qs.set("limit", String(params.limit));
   const query = qs.toString();
@@ -75,6 +85,28 @@ export async function deactivateAdminVacancy(
 
 export async function restoreAdminVacancy(id: string): Promise<AdminVacancy> {
   return apiRequest<AdminVacancy>(`/api/v1/admin/jobs/${id}/restore`, {
+    method: "POST",
+    auth: "required",
+  });
+}
+
+/**
+ * Approve a pending vacancy — POST /api/v1/admin/jobs/{id}/approve (no body).
+ * Idempotent. Returns the updated JobRead with moderation_status=approved.
+ */
+export async function approveAdminVacancy(id: string): Promise<AdminVacancy> {
+  return apiRequest<AdminVacancy>(`/api/v1/admin/jobs/${id}/approve`, {
+    method: "POST",
+    auth: "required",
+  });
+}
+
+/**
+ * Reject a pending vacancy — POST /api/v1/admin/jobs/{id}/reject (no body).
+ * Idempotent. Returns the updated JobRead with moderation_status=rejected.
+ */
+export async function rejectAdminVacancy(id: string): Promise<AdminVacancy> {
+  return apiRequest<AdminVacancy>(`/api/v1/admin/jobs/${id}/reject`, {
     method: "POST",
     auth: "required",
   });

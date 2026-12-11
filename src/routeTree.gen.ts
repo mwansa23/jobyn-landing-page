@@ -21,8 +21,8 @@ import { Route as MatchesRouteImport } from './routes/matches'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as SnapshotRouteImport } from './routes/snapshot'
 import { Route as UploadRouteImport } from './routes/upload'
-import { Route as AdminVacanciesRouteImport } from './routes/admin_.vacancies'
 import { Route as AdminJobsRouteImport } from './routes/admin_.jobs'
+import { Route as AdminVacanciesRouteImport } from './routes/admin_.vacancies'
 import { Route as SitemapXmlRouteImport } from './routes/sitemap.xml'
 
 const IndexRoute = IndexRouteImport.update({
@@ -85,14 +85,14 @@ const UploadRoute = UploadRouteImport.update({
   path: '/upload',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AdminVacanciesRoute = AdminVacanciesRouteImport.update({
-  id: '/admin_/vacancies',
-  path: '/admin/vacancies',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const AdminJobsRoute = AdminJobsRouteImport.update({
   id: '/admin_/jobs',
   path: '/admin/jobs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminVacanciesRoute = AdminVacanciesRouteImport.update({
+  id: '/admin_/vacancies',
+  path: '/admin/vacancies',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapXmlRoute = SitemapXmlRouteImport.update({
@@ -114,8 +114,8 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/snapshot': typeof SnapshotRoute
   '/upload': typeof UploadRoute
-  '/admin/vacancies': typeof AdminVacanciesRoute
   '/admin/jobs': typeof AdminJobsRoute
+  '/admin/vacancies': typeof AdminVacanciesRoute
   '/sitemap/xml': typeof SitemapXmlRoute
 }
 export interface FileRoutesByTo {
@@ -131,8 +131,8 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/snapshot': typeof SnapshotRoute
   '/upload': typeof UploadRoute
-  '/admin/vacancies': typeof AdminVacanciesRoute
   '/admin/jobs': typeof AdminJobsRoute
+  '/admin/vacancies': typeof AdminVacanciesRoute
   '/sitemap/xml': typeof SitemapXmlRoute
 }
 export interface FileRoutesById {
@@ -149,8 +149,8 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/snapshot': typeof SnapshotRoute
   '/upload': typeof UploadRoute
-  '/admin_/vacancies': typeof AdminVacanciesRoute
   '/admin_/jobs': typeof AdminJobsRoute
+  '/admin_/vacancies': typeof AdminVacanciesRoute
   '/sitemap/xml': typeof SitemapXmlRoute
 }
 export interface FileRouteTypes {
@@ -168,8 +168,8 @@ export interface FileRouteTypes {
     | '/profile'
     | '/snapshot'
     | '/upload'
-    | '/admin/vacancies'
     | '/admin/jobs'
+    | '/admin/vacancies'
     | '/sitemap/xml'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -185,8 +185,8 @@ export interface FileRouteTypes {
     | '/profile'
     | '/snapshot'
     | '/upload'
-    | '/admin/vacancies'
     | '/admin/jobs'
+    | '/admin/vacancies'
     | '/sitemap/xml'
   id:
     | '__root__'
@@ -202,8 +202,8 @@ export interface FileRouteTypes {
     | '/profile'
     | '/snapshot'
     | '/upload'
-    | '/admin_/vacancies'
     | '/admin_/jobs'
+    | '/admin_/vacancies'
     | '/sitemap/xml'
   fileRoutesById: FileRoutesById
 }
@@ -220,8 +220,8 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   SnapshotRoute: typeof SnapshotRoute
   UploadRoute: typeof UploadRoute
-  AdminVacanciesRoute: typeof AdminVacanciesRoute
   AdminJobsRoute: typeof AdminJobsRoute
+  AdminVacanciesRoute: typeof AdminVacanciesRoute
   SitemapXmlRoute: typeof SitemapXmlRoute
 }
 
@@ -311,18 +311,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UploadRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/admin_/vacancies': {
-      id: '/admin_/vacancies'
-      path: '/admin/vacancies'
-      fullPath: '/admin/vacancies'
-      preLoaderRoute: typeof AdminVacanciesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/admin_/jobs': {
       id: '/admin_/jobs'
       path: '/admin/jobs'
       fullPath: '/admin/jobs'
       preLoaderRoute: typeof AdminJobsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin_/vacancies': {
+      id: '/admin_/vacancies'
+      path: '/admin/vacancies'
+      fullPath: '/admin/vacancies'
+      preLoaderRoute: typeof AdminVacanciesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sitemap/xml': {
@@ -348,8 +348,8 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   SnapshotRoute: SnapshotRoute,
   UploadRoute: UploadRoute,
-  AdminVacanciesRoute: AdminVacanciesRoute,
   AdminJobsRoute: AdminJobsRoute,
+  AdminVacanciesRoute: AdminVacanciesRoute,
   SitemapXmlRoute: SitemapXmlRoute,
 }
 export const routeTree = rootRouteImport

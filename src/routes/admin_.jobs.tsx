@@ -4,10 +4,15 @@ import {
   AlertCircle,
   Briefcase,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
   Loader2,
   Pencil,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  ShieldX,
   Trash2,
   Undo2,
   X,
@@ -27,6 +32,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { isAuthenticated } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import { getAdminMe } from "@/lib/admin-csv";
@@ -35,7 +50,10 @@ import {
   updateAdminVacancy,
   deactivateAdminVacancy,
   restoreAdminVacancy,
+  approveAdminVacancy,
+  rejectAdminVacancy,
   type AdminVacancy,
+  type ModerationStatus,
 } from "@/lib/admin-vacancies";
 
 export const Route = createFileRoute("/admin_/jobs")({
@@ -156,12 +174,17 @@ function AdminVacanciesManagementPage() {
 // Main workspace
 // ---------------------------------------------------------------------------
 
+/** Sentinel value for the moderation_status Select when showing all statuses. */
+const MOD_ALL = "__all__";
+
 function VacancyManagementWorkspace() {
   const [vacancies, setVacancies] = useState<AdminVacancy[] | null>(null);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [q, setQ] = useState("");
   const [filterActive, setFilterActive] = useState<boolean | undefined>(undefined);
+  // Default to 'pending' — the primary admin use case is reviewing unmoderated records.
+  const [filterModerationStatus, setFilterModerationStatus] = useState<ModerationStatus | undefined>("pending");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [listKey, setListKey] = useState(0);
@@ -174,7 +197,13 @@ function VacancyManagementWorkspace() {
     let alive = true;
     setLoading(true);
     setError(null);
-    listAdminVacancies({ q: q || undefined, is_active: filterActive, offset, limit: LIMIT })
+    listAdminVacancies({
+      q: q || undefined,
+      is_active: filterActive,
+      moderation_status: filterModerationStatus,
+      offset,
+      limit: LIMIT,
+    })
       .then((res) => {
         if (!alive) return;
         setVacancies(res.items);
@@ -190,7 +219,7 @@ function VacancyManagementWorkspace() {
     return () => {
       alive = false;
     };
-  }, [q, filterActive, offset, listKey]);
+  }, [q, filterActive, filterModerationStatus, offset, listKey]);
 
   return (
     <div className="space-y-6">
@@ -206,6 +235,8 @@ function VacancyManagementWorkspace() {
             }}
             className="max-w-xs"
           />
+
+          {/* Active/inactive filter */}
           <div className="flex gap-2">
             <Button
               size="sm"
@@ -229,6 +260,26 @@ function VacancyManagementWorkspace() {
               Inactive
             </Button>
           </div>
+
+          {/* Moderation status filter */}
+          <Select
+            value={filterModerationStatus ?? MOD_ALL}
+            onValueChange={(v) => {
+              setFilterModerationStatus(v === MOD_ALL ? undefined : (v as ModerationStatus));
+              setOffset(0);
+            }}
+          >
+            <SelectTrigger className="w-36">
+              <SelectValue placeholder="Moderation" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="approved">Approved</SelectItem>
+              <SelectItem value="rejected">Rejected</SelectItem>
+              <SelectItem value={MOD_ALL}>All statuses</SelectItem>
+            </SelectContent>
+          </Select>
+
           <Button size="sm" variant="ghost" onClick={refresh} disabled={loading}>
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           </Button>
@@ -311,9 +362,14 @@ type VacancyRowProps = {
 function VacancyRow({ vacancy, onChanged }: VacancyRowProps) {
   const [mode, setMode] = useState<"view" | "edit">("view");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [showFullDescription, setShowFullDescription] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowSuccess, setRowSuccess] = useState<string | null>(null);
+
+  const isPending = vacancy.moderation_status === "pending";
 
   const handleDeactivate = async () => {
     setBusy(true);
@@ -346,6 +402,37 @@ function VacancyRow({ vacancy, onChanged }: VacancyRowProps) {
     }
   };
 
+  const handleApprove = async () => {
+    setBusy(true);
+    setRowError(null);
+    setRowSuccess(null);
+    try {
+      await approveAdminVacancy(vacancy.id);
+      setRowSuccess("Vacancy approved.");
+      onChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "Could not approve vacancy.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReject = async () => {
+    setRejectDialogOpen(false);
+    setBusy(true);
+    setRowError(null);
+    setRowSuccess(null);
+    try {
+      await rejectAdminVacancy(vacancy.id);
+      setRowSuccess("Vacancy rejected.");
+      onChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "Could not reject vacancy.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (mode === "edit") {
     return (
       <EditForm
@@ -356,107 +443,281 @@ function VacancyRow({ vacancy, onChanged }: VacancyRowProps) {
     );
   }
 
+  const description = vacancy.description ?? "";
+  const DESCRIPTION_LIMIT = 300;
+  const descriptionTruncated = description.length > DESCRIPTION_LIMIT;
+  const visibleDescription = showFullDescription
+    ? description
+    : description.slice(0, DESCRIPTION_LIMIT);
+
   return (
-    <Card className={`p-4 ${!vacancy.is_active ? "opacity-60" : ""}`}>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        {/* Logo + details */}
-        <div className="flex gap-3">
-          <CompanyLogo url={vacancy.company_logo_url} name={vacancy.company_name} />
-          <div>
-            <p className="font-semibold text-foreground leading-tight">{vacancy.title}</p>
-            <p className="text-sm text-muted-foreground">{vacancy.company_name}</p>
-            {vacancy.location && (
-              <p className="text-xs text-muted-foreground">{vacancy.location}</p>
-            )}
-            <div className="mt-1 flex flex-wrap gap-1">
-              {vacancy.employment_type && (
-                <Badge variant="secondary" className="text-xs">{vacancy.employment_type}</Badge>
+    <>
+      {/* Reject confirmation dialog */}
+      <AlertDialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reject this vacancy?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will mark <strong>{vacancy.title}</strong> at{" "}
+              <strong>{vacancy.company_name}</strong> as rejected and hide it from public
+              discovery. You can reverse this later by approving the vacancy.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => void handleReject()}
+            >
+              Reject vacancy
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Card className={`p-4 ${!vacancy.is_active ? "opacity-60" : ""}`}>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          {/* Logo + details */}
+          <div className="flex gap-3">
+            <CompanyLogo url={vacancy.company_logo_url} name={vacancy.company_name} />
+            <div>
+              <p className="font-semibold text-foreground leading-tight">{vacancy.title}</p>
+              <p className="text-sm text-muted-foreground">{vacancy.company_name}</p>
+              {vacancy.location && (
+                <p className="text-xs text-muted-foreground">{vacancy.location}</p>
               )}
-              {vacancy.category && (
-                <Badge variant="outline" className="text-xs">{vacancy.category}</Badge>
-              )}
-              <Badge
-                variant={vacancy.is_active ? "default" : "destructive"}
-                className="text-xs"
-              >
-                {vacancy.is_active ? "Active" : "Inactive"}
-              </Badge>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {vacancy.employment_type && (
+                  <Badge variant="secondary" className="text-xs">{vacancy.employment_type}</Badge>
+                )}
+                {vacancy.category && (
+                  <Badge variant="outline" className="text-xs">{vacancy.category}</Badge>
+                )}
+                <Badge
+                  variant={vacancy.is_active ? "default" : "destructive"}
+                  className="text-xs"
+                >
+                  {vacancy.is_active ? "Active" : "Inactive"}
+                </Badge>
+                <ModerationBadge status={vacancy.moderation_status} />
+                {vacancy.source_name && (
+                  <Badge variant="outline" className="text-xs text-muted-foreground">
+                    {vacancy.source_name}
+                  </Badge>
+                )}
+              </div>
             </div>
+          </div>
+
+          {/* Actions */}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+            ) : (
+              <>
+                {/* Moderation actions — only for pending records */}
+                {isPending && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-emerald-500 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                      onClick={() => void handleApprove()}
+                      disabled={busy}
+                      aria-label="Approve vacancy"
+                    >
+                      <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                      Approve
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-destructive text-destructive hover:bg-destructive/10"
+                      onClick={() => setRejectDialogOpen(true)}
+                      disabled={busy}
+                      aria-label="Reject vacancy"
+                    >
+                      <ShieldX className="mr-1 h-3.5 w-3.5" />
+                      Reject
+                    </Button>
+                  </>
+                )}
+
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => { setMode("edit"); setRowError(null); setRowSuccess(null); }}
+                  aria-label="Edit vacancy"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </Button>
+
+                {vacancy.is_active && !confirmDelete && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => setConfirmDelete(true)}
+                    aria-label="Deactivate vacancy"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+
+                {confirmDelete && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs text-destructive">Deactivate?</span>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => void handleDeactivate()}
+                    >
+                      Yes
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+
+                {!vacancy.is_active && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleRestore()}
+                    aria-label="Restore vacancy"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    <span className="ml-1 text-xs">Restore</span>
+                  </Button>
+                )}
+
+                {/* Expand/collapse detail for moderation review */}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setExpanded((v) => !v)}
+                  aria-label={expanded ? "Collapse details" : "Expand details"}
+                >
+                  {expanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Actions */}
-        <div className="flex shrink-0 items-center gap-2">
-          {busy ? (
-            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => { setMode("edit"); setRowError(null); setRowSuccess(null); }}
-                aria-label="Edit vacancy"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
-
-              {vacancy.is_active && !confirmDelete && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="text-destructive hover:text-destructive"
-                  onClick={() => setConfirmDelete(true)}
-                  aria-label="Deactivate vacancy"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+        {/* Expanded detail view for moderation review */}
+        {expanded && (
+          <div className="mt-4 border-t border-border pt-4 space-y-3">
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+              {vacancy.source_name && (
+                <DetailField label="Source" value={vacancy.source_name} />
               )}
+              {vacancy.location && (
+                <DetailField label="Location" value={vacancy.location} />
+              )}
+              {vacancy.employment_type && (
+                <DetailField label="Employment type" value={vacancy.employment_type} />
+              )}
+              {vacancy.category && (
+                <DetailField label="Category" value={vacancy.category} />
+              )}
+            </div>
 
-              {confirmDelete && (
-                <div className="flex items-center gap-1">
-                  <span className="text-xs text-destructive">Deactivate?</span>
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => void handleDeactivate()}
+            {description && (
+              <div>
+                <p className="text-xs font-medium text-foreground mb-1">Description</p>
+                <p className="text-xs text-muted-foreground whitespace-pre-line">
+                  {visibleDescription}
+                  {descriptionTruncated && !showFullDescription && "…"}
+                </p>
+                {descriptionTruncated && (
+                  <button
+                    type="button"
+                    className="mt-1 text-xs text-primary underline"
+                    onClick={() => setShowFullDescription((v) => !v)}
                   >
-                    Yes
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setConfirmDelete(false)}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              )}
+                    {showFullDescription ? "Show less" : "Show more"}
+                  </button>
+                )}
+              </div>
+            )}
 
-              {!vacancy.is_active && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleRestore()}
-                  aria-label="Restore vacancy"
+            {(vacancy.apply_url ?? vacancy.external_url) && (
+              <div>
+                <p className="text-xs font-medium text-foreground mb-1">Application URL</p>
+                <a
+                  href={vacancy.apply_url ?? vacancy.external_url ?? "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-primary underline break-all"
                 >
-                  <Undo2 className="h-3.5 w-3.5" />
-                  <span className="ml-1 text-xs">Restore</span>
-                </Button>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+                  {vacancy.apply_url ?? vacancy.external_url}
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              </div>
+            )}
+          </div>
+        )}
 
-      {rowError && (
-        <p className="mt-2 text-xs text-destructive">{rowError}</p>
-      )}
-      {rowSuccess && (
-        <p className="mt-2 flex items-center gap-1 text-xs text-emerald-600">
-          <CheckCircle2 className="h-3.5 w-3.5" /> {rowSuccess}
-        </p>
-      )}
-    </Card>
+        {rowError && (
+          <p className="mt-2 text-xs text-destructive">{rowError}</p>
+        )}
+        {rowSuccess && (
+          <p className="mt-2 flex items-center gap-1 text-xs text-emerald-600">
+            <CheckCircle2 className="h-3.5 w-3.5" /> {rowSuccess}
+          </p>
+        )}
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Moderation status badge
+// ---------------------------------------------------------------------------
+
+function ModerationBadge({ status }: { status: ModerationStatus }) {
+  if (status === "approved") {
+    return (
+      <Badge className="text-xs bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+        Approved
+      </Badge>
+    );
+  }
+  if (status === "rejected") {
+    return (
+      <Badge variant="destructive" className="text-xs">
+        Rejected
+      </Badge>
+    );
+  }
+  // pending
+  return (
+    <Badge variant="outline" className="text-xs border-amber-400 text-amber-700">
+      Pending
+    </Badge>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Detail field helper
+// ---------------------------------------------------------------------------
+
+function DetailField({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <span className="font-medium text-foreground">{label}: </span>
+      <span className="text-muted-foreground">{value}</span>
+    </div>
   );
 }
 
