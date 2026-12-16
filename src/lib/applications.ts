@@ -39,6 +39,75 @@ export type JobOption = {
   location: string | null;
 };
 
+/**
+ * Full vacancy record returned by GET /api/v1/jobs and GET /api/v1/jobs/{id}.
+ * Mirrors backend/schemas/job.py :: JobRead.
+ *
+ * Notes:
+ * - The API emits `posted_at` as `date_posted` (aliased field).
+ * - `apply_url` coalesces the DB columns `apply_url` and `external_url`.
+ */
+export type JobRead = {
+  id: string;
+  title: string;
+  description: string | null;
+  company_name: string;
+  company_logo_url: string | null;
+  location: string | null;
+  location_type: string | null;
+  employment_type: string | null;
+  experience_level: string | null;
+  salary_min: string | null;
+  salary_max: string | null;
+  salary_currency: string;
+  is_active: boolean;
+  source: string;
+  external_url: string | null;
+  apply_url: string | null;
+  created_at: string;
+  date_posted: string | null;
+  country: string | null;
+  province: string | null;
+  city: string | null;
+  remote_eligibility: string | null;
+  category: string | null;
+  source_name: string | null;
+  attribution: string | null;
+  deadline: string | null;
+  last_verified: string | null;
+  ingestion_status: string | null;
+  moderation_status: string;
+};
+
+/**
+ * A single AI-computed match result returned by GET /api/v1/jobs/matches.
+ * Mirrors backend/schemas/job.py :: MatchResultRead.
+ *
+ * Note: `job_id` is the only vacancy FK — the endpoint does NOT embed
+ * the full JobRead. Use fetchJobById(matchResult.job_id) to load vacancy detail.
+ * The three identity fields (job_title, company_name, job_location) are
+ * populated server-side via eager loading and may be null for deleted vacancies.
+ */
+export type MatchResultRead = {
+  id: string;
+  user_id: string;
+  resume_id: string | null;
+  job_id: string;
+  match_score: string | null;
+  matched_skills: string[] | null;
+  missing_skills: string[] | null;
+  strengths: string[] | null;
+  weaknesses: string[] | null;
+  summary: string | null;
+  status: string | null;
+  matcher_type: string;
+  created_at: string;
+  // Vacancy identity — populated from the eagerly loaded Job relationship.
+  job_title: string | null;
+  company_name: string | null;
+  job_location: string | null;
+};
+
 type ApplicationsResponse = {
   items: ApplicationRead[];
   total: number;
@@ -61,6 +130,46 @@ export async function fetchApplications(
 export async function fetchJobOptions(): Promise<JobOption[]> {
   const response = await apiRequest<{ items: JobOption[] }>("/api/v1/jobs?limit=100");
   return response.items;
+}
+
+/**
+ * Fetch the full details of a single vacancy.
+ *
+ * GET /api/v1/jobs/{job_id} — returns a complete JobRead (including
+ * description, employment_type, salary, deadline, apply_url, etc.).
+ * Returns null if the job is inactive, not approved, or not found (404).
+ * Throws on other errors.
+ */
+export async function fetchJobById(jobId: string): Promise<JobRead | null> {
+  try {
+    return await apiRequest<JobRead>(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/**
+ * Fetch the current user's stored AI match results.
+ *
+ * GET /api/v1/jobs/matches — returns a paginated list of MatchResultRead.
+ * Each item contains job_id, match_score, matched_skills, missing_skills,
+ * strengths, weaknesses, and summary.  The vacancy detail is NOT embedded;
+ * call fetchJobById(match.job_id) to load the full JobRead for display.
+ *
+ * Returns an empty items array (not an error) when the user has no stored
+ * matches — this happens if matching has never been run.
+ */
+export async function fetchUserMatches(
+  options: { offset?: number; limit?: number; matcher_type?: "deterministic" | "ai" } = {},
+): Promise<{ items: MatchResultRead[]; total: number; offset: number; limit: number }> {
+  const params = new URLSearchParams();
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.matcher_type) params.set("matcher_type", options.matcher_type);
+
+  const query = params.toString();
+  return apiRequest(`/api/v1/jobs/matches${query ? `?${query}` : ""}`);
 }
 
 export function createApplication(payload: {
@@ -360,16 +469,79 @@ export async function generateTailoredCv(input: {
   return result;
 }
 
+/** A job requirement matched against evidence from the candidate's resume. */
+export type MatchedRequirement = {
+  requirement: string;
+  evidence: string;
+};
+
+/** A skill gap and how the candidate addresses or plans to address it. */
+export type AddressedSkillGap = {
+  gap: string;
+  response: string;
+};
+
+/**
+ * Response shape returned by POST /api/v1/application-copilot/generate.
+ * Mirrors backend/schemas/application_copilot.py :: ApplicationCopilotResponse.
+ */
+export type ApplicationCopilotResponse = {
+  job_id: string;
+  job_title: string;
+  company: string;
+  cover_letter: string;
+  key_selling_points: string[];
+  matched_requirements: MatchedRequirement[];
+  addressed_skill_gaps: AddressedSkillGap[];
+  application_tips: string[];
+};
+
 export async function generateCoverLetterForJob(input: {
   jobId?: string;
   jobDescription?: string;
   role?: string;
   company?: string;
+  additionalContext?: string;
   candidateId?: string;
   candidateProfile?: Record<string, unknown> | null;
 }): Promise<CoverLetterResult> {
+  // ── Primary path: use the application-copilot endpoint when a real job ID
+  // is available.  This endpoint is the only one that actually exists in the
+  // backend (POST /api/v1/application-copilot/generate).  It requires a valid
+  // job UUID and returns a fully-structured cover letter alongside matched
+  // skills, selling points and application tips.
+  if (input.jobId && input.jobId.trim()) {
+    const copilotPayload: Record<string, unknown> = {
+      job_id: input.jobId.trim(),
+    };
+    if (input.additionalContext?.trim()) {
+      copilotPayload["additional_context"] = input.additionalContext.trim();
+    } else if (input.jobDescription?.trim()) {
+      // Surface any extra JD context the caller supplied as additional context
+      // so the backend can use it to sharpen the cover letter.
+      copilotPayload["additional_context"] = input.jobDescription.trim();
+    }
+
+    const copilotResult = await apiRequest<ApplicationCopilotResponse>(
+      "/api/v1/application-copilot/generate",
+      { method: "POST", body: copilotPayload },
+    );
+
+    // Map the richer ApplicationCopilotResponse back to the CoverLetterResult
+    // shape that the rest of the UI already knows how to handle.
+    return {
+      cover_letter: copilotResult.cover_letter,
+      content: copilotResult.cover_letter,
+    };
+  }
+
+  // ── Fallback path: no DB-backed job ID available (manual entry mode where
+  // the user typed a role/company without selecting from the jobs list).
+  // The five routes below do not exist in the current backend, but the
+  // tryApiRoutes helper skips 404/405 errors and re-throws only on other
+  // status codes.  This path will ultimately fail with the last error once
+  // a backend route is wired up for freeform cover letter generation.
   const payload: Record<string, unknown> = {
-    job_id: input.jobId,
     role: input.role,
     company: input.company,
     job_description: input.jobDescription,
