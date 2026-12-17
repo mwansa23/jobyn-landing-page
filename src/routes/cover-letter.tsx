@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Download, FileText, Loader2, Shield, Sparkles, Wand2 } from "lucide-react";
+import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Briefcase, Check, Copy, Download, FileText, Loader2, Shield, Sparkles, Wand2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,15 +11,27 @@ import { Footer } from "@/components/Footer";
 import { ApiError } from "@/lib/api";
 import {
   downloadGeneratedText,
+  createApplication,
+  fetchJobById,
   fetchJobOptions,
   generateCoverLetterForJob,
   loadGeneratedArtifact,
   saveGeneratedArtifact,
   type JobOption,
+  type JobRead,
 } from "@/lib/applications";
 import { fetchCandidateProfile, getCandidateId } from "@/lib/candidate-profile";
 
 export const Route = createFileRoute("/cover-letter")({
+  // Declare the optional jobId search parameter (vacancy UUID from Matches page).
+  // The explicit return type annotation ensures TanStack Router treats this
+  // param as optional, so existing <Link to="/cover-letter"> calls without a
+  // search prop continue to type-check correctly.
+  validateSearch: (search: Record<string, unknown>): { jobId?: string } => ({
+    jobId: typeof search["jobId"] === "string" && search["jobId"].trim()
+      ? search["jobId"].trim()
+      : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "AI Cover Letter — Jobyn AI" },
@@ -41,6 +53,10 @@ export const Route = createFileRoute("/cover-letter")({
 });
 
 function CoverLetterPage() {
+  // ── URL search param — vacancy UUID from /matches drawer ──────────────
+  const { jobId: urlJobId } = useSearch({ from: "/cover-letter" });
+
+  // ── Existing form state ───────────────────────────────────────────────
   const [jobs, setJobs] = useState<JobOption[]>([]);
   const [jobId, setJobId] = useState("");
   const [role, setRole] = useState("");
@@ -53,12 +69,77 @@ function CoverLetterPage() {
   const [error, setError] = useState<string | null>(null);
   const [candidateName, setCandidateName] = useState("");
 
+  // ── Save & Track state ────────────────────────────────────────────────
+  // Tracks whether the user has saved and tracked the generated letter.
+  // Reset when urlJobId changes so each new vacancy starts fresh.
+  const [savingTrack, setSavingTrack] = useState(false);
+  const [trackResult, setTrackResult] = useState<
+    "idle" | "tracked" | "already_tracked" | "error"
+  >("idle");
+  // Records which dropdown jobId was selected when the current letter was
+  // generated.  This is the vacancy the letter was written for and is the
+  // only valid target for Save & Track — it may differ from urlJobId if the
+  // user manually changed the dropdown after arriving from Matches.
+  const [letterJobId, setLetterJobId] = useState<string | null>(null);
+
+  // Reset track state when the URL vacancy changes.
+  useEffect(() => {
+    setTrackResult("idle");
+    setSavingTrack(false);
+  }, [urlJobId]);
+
+  const handleSaveAndTrack = async () => {
+    if (!letterJobId || !letter.trim() || savingTrack) return;
+    setSavingTrack(true);
+    try {
+      await createApplication({ job_id: letterJobId, cover_letter: letter });
+      setTrackResult("tracked");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setTrackResult("already_tracked");
+      } else {
+        setTrackResult("error");
+      }
+    } finally {
+      setSavingTrack(false);
+    }
+  };
+
+  // ── Vacancy context state (from ?jobId URL param) ─────────────────────
+  type VacancyState =
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "not_found" }
+    | { status: "error"; message: string }
+    | { status: "loaded"; job: JobRead };
+
+  const [vacancyState, setVacancyState] = useState<VacancyState>({ status: "idle" });
+
+  // Tracks the source vacancy ID of any JD content imported from a vacancy.
+  // - null  → JD is user-authored or the user has edited it since import.
+  // - uuid  → JD was imported from that vacancy and has not been manually edited.
+  //
+  // Using a ref (not state) so reads inside the effect don't create stale
+  // closures and the ref never appears in the dependency array.
+  const importedFromJobId = useRef<string | null>(null);
+
+  // Tracks the current urlJobId synchronously so the initial-load effect
+  // closure can read it without it being a dependency (which would re-run
+  // the effect on every URL change).  Refs always reflect the latest render
+  // value regardless of when the callback was created.
+  const urlJobIdRef = useRef<string | undefined>(undefined);
+  urlJobIdRef.current = urlJobId;
+
   useEffect(() => {
     void (async () => {
       try {
         const items = await fetchJobOptions();
         setJobs(items);
-        if (items[0]) {
+        // Only auto-select the first job when no URL vacancy is active.
+        // Read the ref (not the closure-captured urlJobId) so this guard
+        // reflects the value at the time fetchJobOptions resolves, not at
+        // the time the effect was created.
+        if (items[0] && !urlJobIdRef.current) {
           setJobId(items[0].id);
           setRole(items[0].title);
           setCompany(items[0].company_name);
@@ -82,6 +163,58 @@ function CoverLetterPage() {
 
   const selectedJob = useMemo(() => jobs.find((item) => item.id === jobId) ?? null, [jobId, jobs]);
 
+  // ── Vacancy fetch effect (driven by ?jobId URL param) ─────────────────
+  // Mirrors the approved Phase 4A pattern in cv-tailoring.tsx exactly.
+  useEffect(() => {
+    if (!urlJobId) {
+      setVacancyState({ status: "idle" });
+      // urlJobId removed: hide the banner and restore manual mode.
+      // importedFromJobId.current is intentionally NOT reset here so that
+      // if the user later navigates to a different vacancy the guard below
+      // can still detect and clear unchanged imported JD content.
+      return;
+    }
+
+    // urlJobId changed to a new value: if the JD was imported from a
+    // *different* vacancy and has not been edited, clear it.
+    if (
+      importedFromJobId.current !== null &&
+      importedFromJobId.current !== urlJobId
+    ) {
+      setJd("");
+      importedFromJobId.current = null;
+    }
+
+    let cancelled = false;
+    setVacancyState({ status: "loading" });
+
+    void (async () => {
+      try {
+        const job = await fetchJobById(urlJobId);
+        if (cancelled) return;
+        if (job === null) {
+          setVacancyState({ status: "not_found" });
+        } else {
+          setVacancyState({ status: "loaded", job });
+          // Pre-select the vacancy in the dropdown and populate role/company
+          // fields so generation uses the correct identity without requiring
+          // extra user interaction.
+          setJobId(job.id);
+          setRole(job.title);
+          setCompany(job.company_name);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setVacancyState({
+          status: "error",
+          message: err instanceof ApiError ? err.message : "Unable to load vacancy details.",
+        });
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [urlJobId]);
+
   const generate = async () => {
     if (!jobId && !(role || company)) {
       setError(
@@ -90,12 +223,17 @@ function CoverLetterPage() {
       return;
     }
 
+    // Capture the selected vacancy synchronously before the async request so
+    // that even if the user changes the dropdown while generation is in
+    // flight, the letter is bound to the vacancy it was actually generated for.
+    const capturedJobId = jobId;
+
     setGenerating(true);
     setError(null);
 
     try {
       const result = await generateCoverLetterForJob({
-        jobId: jobId || undefined,
+        jobId: capturedJobId || undefined,
         role: role || selectedJob?.title,
         company: company || selectedJob?.company_name,
         jobDescription: jd,
@@ -103,6 +241,8 @@ function CoverLetterPage() {
       });
       const text = result.cover_letter ?? result.content ?? result.text ?? result.letter ?? "";
       setLetter(text);
+      // Associate the letter with the vacancy it was generated for.
+      setLetterJobId(text ? (capturedJobId || null) : null);
       saveGeneratedArtifact("jobyn.cover_letter", text);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to generate the cover letter.");
@@ -124,6 +264,14 @@ function CoverLetterPage() {
       <main className="flex-1">
         <section className="border-b border-border/60 bg-gradient-to-b from-primary/[0.04] to-background">
           <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16 lg:px-8">
+            {urlJobId && (
+              <Link
+                to="/matches"
+                className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                ← Back to Matches
+              </Link>
+            )}
             <div className="flex items-center gap-2 text-sm font-medium text-primary">
               <Sparkles className="h-4 w-4" /> AI Cover Letter
             </div>
@@ -143,6 +291,86 @@ function CoverLetterPage() {
               <Wand2 className="h-4 w-4 text-primary" /> Job details
             </h2>
             <div className="mt-5 space-y-4">
+              {/* ── Vacancy context banner (shown only when ?jobId present) ── */}
+              {urlJobId && vacancyState.status === "loading" && (
+                <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                  Loading vacancy details…
+                </div>
+              )}
+
+              {urlJobId && vacancyState.status === "not_found" && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+                  <p className="font-medium">Vacancy not found.</p>
+                  <p className="mt-0.5 text-xs text-amber-700">
+                    The selected vacancy may no longer be active. Select a job manually below.
+                  </p>
+                </div>
+              )}
+
+              {urlJobId && vacancyState.status === "error" && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">
+                  <p className="font-medium">Unable to load vacancy.</p>
+                  <p className="mt-0.5 text-xs">{vacancyState.message}</p>
+                </div>
+              )}
+
+              {vacancyState.status === "loaded" && (
+                <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-3">
+                  <div className="flex items-start gap-2">
+                    <Briefcase className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-foreground leading-snug">
+                        {vacancyState.job.title}
+                      </p>
+                      <p className="text-xs text-primary font-medium">
+                        {vacancyState.job.company_name}
+                      </p>
+                      {vacancyState.job.location && (
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {vacancyState.job.location}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Use vacancy description button — only when description exists */}
+                  {vacancyState.job.description ? (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!jd.trim()) {
+                            setJd(vacancyState.status === "loaded" ? vacancyState.job.description ?? "" : "");
+                            // Record provenance so the guard can clear this
+                            // content if the user switches to a different vacancy.
+                            importedFromJobId.current = urlJobId ?? null;
+                          }
+                        }}
+                        disabled={!!jd.trim()}
+                        className="rounded-md border border-primary/40 bg-background px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-40"
+                        title={
+                          jd.trim()
+                            ? "Clear the job description field first to use the vacancy description"
+                            : "Copy the vacancy description into the job description field"
+                        }
+                      >
+                        Use this description
+                      </button>
+                      {jd.trim() && (
+                        <span className="text-xs text-muted-foreground">
+                          (clear the description field first to use the vacancy's)
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      This vacancy has no description. Enter the job description manually below.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div>
                 <Label htmlFor="job-select">Select a job</Label>
                 <select
@@ -189,7 +417,13 @@ function CoverLetterPage() {
                 <Textarea
                   id="jd"
                   value={jd}
-                  onChange={(e) => setJd(e.target.value)}
+                  onChange={(e) => {
+                    setJd(e.target.value);
+                    // Any manual keystroke relinquishes provenance — the user
+                    // now owns this text, so a future vacancy change will not
+                    // clear it unexpectedly.
+                    importedFromJobId.current = null;
+                  }}
                   placeholder="Paste the JD here — the more detail, the better the letter."
                   className="mt-1.5 min-h-40"
                 />
@@ -249,6 +483,44 @@ function CoverLetterPage() {
                 >
                   <Download className="mr-2 h-4 w-4" /> Download
                 </Button>
+                {/* Save & Track — only shown when arriving from Matches with a URL vacancy */}
+                {urlJobId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleSaveAndTrack()}
+                    disabled={
+                      !letter.trim() ||
+                      savingTrack ||
+                      trackResult === "tracked" ||
+                      trackResult === "already_tracked" ||
+                      // Disable when no letter has been generated yet, or when
+                      // the user has changed the dropdown since generation —
+                      // the letter belongs to letterJobId, not the new selection.
+                      !letterJobId ||
+                      letterJobId !== jobId
+                    }
+                    title={
+                      !letter.trim()
+                        ? "Generate a cover letter first"
+                        : !letterJobId || letterJobId !== jobId
+                          ? "Generate a cover letter for the currently selected job first"
+                          : trackResult === "already_tracked"
+                            ? "You are already tracking an application for this vacancy"
+                            : "Save this cover letter and track it as a job application"
+                    }
+                  >
+                    {savingTrack ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving…</>
+                    ) : trackResult === "tracked" ? (
+                      <><Check className="mr-2 h-4 w-4" /> Tracked</>
+                    ) : trackResult === "already_tracked" ? (
+                      <><Check className="mr-2 h-4 w-4" /> Already tracked</>
+                    ) : (
+                      <><Briefcase className="mr-2 h-4 w-4" /> Save & Track</>
+                    )}
+                  </Button>
+                )}
               </div>
             </div>
             <div className="mt-5 rounded-xl border border-border/70 bg-gradient-to-br from-background to-primary/[0.02] p-6">
@@ -261,6 +533,17 @@ function CoverLetterPage() {
               AI-generated. Please review before sending — a quick human pass catches nuance the
               model misses.
             </div>
+            {/* Track feedback — shown below the disclaimer when urlJobId is set */}
+            {urlJobId && trackResult === "already_tracked" && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                You are already tracking an application for this vacancy.
+              </p>
+            )}
+            {urlJobId && trackResult === "error" && (
+              <p className="mt-2 text-xs text-destructive">
+                Unable to track application. Please try again.
+              </p>
+            )}
           </Card>
         </section>
       </main>

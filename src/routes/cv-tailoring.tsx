@@ -1,10 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
   BadgeCheck,
+  Briefcase,
   BriefcaseBusiness,
   CheckCircle2,
   Download,
@@ -29,12 +30,21 @@ import {
   downloadTailoredCvFile,
   revalidateCv,
   saveVisualCvEdit,
+  fetchJobById,
+  type JobRead,
   type TailoredCVRead,
   type TailoredCVSection,
 } from "@/lib/applications";
 import { storeResumeResult, uploadMultipartDocument } from "@/lib/resume";
 
 export const Route = createFileRoute("/cv-tailoring")({
+  // Declare the optional jobId search parameter so TanStack Router types it
+  // correctly. Any non-string value (or absence) becomes undefined.
+  validateSearch: (search: Record<string, unknown>) => ({
+    jobId: typeof search["jobId"] === "string" && search["jobId"].trim()
+      ? search["jobId"].trim()
+      : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "CV Tailoring — Jobyn AI" },
@@ -432,6 +442,79 @@ function StatusBadge({
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 function CvTailoringPage() {
+  // ── Search param ───────────────────────────────────────────────────────
+  const { jobId } = useSearch({ from: "/cv-tailoring" });
+
+  // ── Vacancy context state ──────────────────────────────────────────────
+  // Tracks the fetch lifecycle for the vacancy indicated by ?jobId.
+  type VacancyState =
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "not_found" }
+    | { status: "error"; message: string }
+    | { status: "loaded"; job: JobRead };
+
+  const [vacancyState, setVacancyState] = useState<VacancyState>({ status: "idle" });
+
+  // Tracks which vacancy's description is currently in the jobDescription field.
+  // - null  → description is user-authored (typed or cleared by user)
+  // - jobId → description was imported from that specific vacancy and has not
+  //            been manually edited since the import.
+  //
+  // Using a ref rather than state so the effect can read the current value
+  // without it appearing in the dependency array (which would re-trigger the
+  // fetch on every import click).
+  const importedFromJobId = useRef<string | null>(null);
+
+  // Fetch vacancy when jobId appears or changes; cancel on change/unmount.
+  useEffect(() => {
+    if (!jobId) {
+      setVacancyState({ status: "idle" });
+      // jobId removed: hide the banner and restore manual mode.
+      // importedFromJobId.current is intentionally NOT reset here.
+      // If the description was imported from a vacancy and the user has not
+      // edited it, the ref must remain set so that when a new jobId later
+      // arrives the guard below (`ref !== null && ref !== newJobId`) can still
+      // detect and clear the stale imported content.
+      // The ref is only cleared by: (a) the user editing the textarea, or
+      // (b) the job-change guard after it clears the description.
+      return;
+    }
+
+    // jobId changed to a new value.  If the description was imported from a
+    // *different* vacancy and the user has not edited it, clear it so the
+    // new vacancy's context is clean.
+    if (
+      importedFromJobId.current !== null &&
+      importedFromJobId.current !== jobId
+    ) {
+      setJobDescription("");
+      importedFromJobId.current = null;
+    }
+
+    let cancelled = false;
+    setVacancyState({ status: "loading" });
+    void (async () => {
+      try {
+        const job = await fetchJobById(jobId);
+        if (cancelled) return;
+        if (job === null) {
+          setVacancyState({ status: "not_found" });
+        } else {
+          setVacancyState({ status: "loaded", job });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setVacancyState({
+          status: "error",
+          message: err instanceof ApiError ? err.message : "Unable to load vacancy details.",
+        });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [jobId]);
+
+  // ── Existing CV-tailoring state ────────────────────────────────────────
   const [cvFile, setCvFile] = useState<File | null>(null);
   const [jobDescription, setJobDescription] = useState("");
   const [analysis, setAnalysis] = useState<AnalysisSummary | null>(null);
@@ -666,6 +749,14 @@ function CvTailoringPage() {
         {/* ── Hero ─────────────────────────────────────────────────── */}
         <section className="border-b border-border/60 bg-gradient-to-b from-primary/[0.04] to-background">
           <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16 lg:px-8">
+            {jobId && (
+              <Link
+                to="/matches"
+                className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                ← Back to Matches
+              </Link>
+            )}
             <div className="flex items-center gap-2 text-sm font-medium text-primary">
               <Sparkles className="h-4 w-4" /> CV Tailoring
             </div>
@@ -689,6 +780,93 @@ function CvTailoringPage() {
             </div>
 
             <div className="mt-5 space-y-4">
+              {/* ── Vacancy context banner ─────────────────────────── */}
+              {/* Shown only when ?jobId is present in the URL.         */}
+              {jobId && vacancyState.status === "loading" && (
+                <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                  Loading vacancy details…
+                </div>
+              )}
+
+              {jobId && vacancyState.status === "not_found" && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+                  <p className="font-medium">Vacancy not found.</p>
+                  <p className="mt-0.5 text-xs text-amber-700">
+                    The selected vacancy may no longer be active. Enter the job description manually below.
+                  </p>
+                </div>
+              )}
+
+              {jobId && vacancyState.status === "error" && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">
+                  <p className="font-medium">Unable to load vacancy.</p>
+                  <p className="mt-0.5 text-xs">{vacancyState.message}</p>
+                </div>
+              )}
+
+              {vacancyState.status === "loaded" && (
+                <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Briefcase className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-foreground leading-snug">
+                          {vacancyState.job.title}
+                        </p>
+                        <p className="text-xs text-primary font-medium">
+                          {vacancyState.job.company_name}
+                        </p>
+                        {vacancyState.job.location && (
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {vacancyState.job.location}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Use vacancy description button — only shown when description exists */}
+                  {vacancyState.job.description ? (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          // Only pre-fill if the textarea is empty to avoid
+                          // silently overwriting text the user has already entered.
+                          if (!jobDescription.trim()) {
+                            const desc = vacancyState.status === "loaded" ? vacancyState.job.description ?? "" : "";
+                            setJobDescription(desc);
+                            // Record that this text came from the current vacancy.
+                            // The effect will clear it if the user switches to a
+                            // different vacancy before editing the field.
+                            importedFromJobId.current = jobId ?? null;
+                          }
+                        }}
+                        disabled={!!jobDescription.trim()}
+                        className="rounded-md border border-primary/40 bg-background px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-40"
+                        title={
+                          jobDescription.trim()
+                            ? "Clear the job description field first to use the vacancy description"
+                            : "Copy the vacancy description into the job description field"
+                        }
+                      >
+                        Use this description
+                      </button>
+                      {jobDescription.trim() && (
+                        <span className="text-xs text-muted-foreground">
+                          (clear the description field first to use the vacancy's)
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      This vacancy has no description. Enter the job description manually below.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* CV upload */}
               <div>
                 <Label htmlFor="cv-upload">Upload CV</Label>
@@ -723,7 +901,13 @@ function CvTailoringPage() {
                 <Textarea
                   id="jd"
                   value={jobDescription}
-                  onChange={(event) => setJobDescription(event.target.value)}
+                  onChange={(event) => {
+                    setJobDescription(event.target.value);
+                    // Any manual keystroke relinquishes provenance — the user
+                    // now owns this text, so a future vacancy change will not
+                    // clear it unexpectedly.
+                    importedFromJobId.current = null;
+                  }}
                   placeholder="Paste the target role description here…"
                   className="mt-1.5 min-h-52"
                 />
