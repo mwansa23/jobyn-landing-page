@@ -15,7 +15,9 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
 
@@ -96,7 +98,6 @@ function ApplicationsPage() {
       const application = await createApplication({
         job_id: selectedJobId,
         cover_letter: coverLetterText.trim() || undefined,
-        status: "applied",
       });
       setApplications((previous) => [application, ...previous]);
       setSelectedJobId("");
@@ -199,6 +200,16 @@ function ApplicationsPage() {
                   <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 </span>
               </label>
+              <div>
+                <Label htmlFor="cover-letter-input">Cover letter (optional)</Label>
+                <Textarea
+                  id="cover-letter-input"
+                  value={coverLetterText}
+                  onChange={(event) => setCoverLetterText(event.target.value)}
+                  placeholder="Paste or type your cover letter here…"
+                  className="mt-1.5 min-h-40"
+                />
+              </div>
               <Button
                 onClick={() => void handleCreate()}
                 disabled={creating || !selectedJobId}

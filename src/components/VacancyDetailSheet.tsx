@@ -32,7 +32,13 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
-import { fetchJobById, type JobRead, type MatchResultRead } from "@/lib/applications";
+import { ApiError } from "@/lib/api";
+import {
+  createApplication,
+  fetchJobById,
+  type JobRead,
+  type MatchResultRead,
+} from "@/lib/applications";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -214,6 +220,39 @@ export function VacancyDetailSheet({
   };
 
   const isOpen = jobId !== null;
+
+  // ── Track-application state ────────────────────────────────────────────────
+  // Reset when jobId changes so each new vacancy starts with a fresh button.
+  const [tracking, setTracking] = useState(false);
+  const [trackResult, setTrackResult] = useState<
+    "idle" | "tracked" | "already_tracked" | "error"
+  >("idle");
+
+  // Reset tracking state whenever the selected vacancy changes.
+  useEffect(() => {
+    setTracking(false);
+    setTrackResult("idle");
+  }, [jobId]);
+
+  const handleTrack = async () => {
+    if (!jobId || tracking || trackResult === "tracked" || trackResult === "already_tracked") {
+      return;
+    }
+    setTracking(true);
+    try {
+      await createApplication({ job_id: jobId });
+      setTrackResult("tracked");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        // UniqueConstraint violation — user is already tracking this vacancy.
+        setTrackResult("already_tracked");
+      } else {
+        setTrackResult("error");
+      }
+    } finally {
+      setTracking(false);
+    }
+  };
 
   // ── Match score data (only used when matchResult is provided) ──────────────
   const scoreNum = matchResult ? matchScoreNumber(matchResult.match_score) : null;
@@ -479,22 +518,56 @@ export function VacancyDetailSheet({
 
               {/* Fixed footer — action buttons */}
               <SheetFooter className="border-t border-border/60 px-6 py-4">
-                <div className="flex w-full flex-col gap-3 sm:flex-row">
-                  <Button
-                    className="flex-1"
-                    onClick={() => onTailorCV(jobId!)}
-                    aria-label={`Tailor my CV for ${job.title} at ${job.company_name}`}
-                  >
-                    <TrendingUp className="mr-2 h-4 w-4" /> Tailor my CV
-                  </Button>
+                <div className="flex w-full flex-col gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <Button
+                      className="flex-1"
+                      onClick={() => onTailorCV(jobId!)}
+                      aria-label={`Tailor my CV for ${job.title} at ${job.company_name}`}
+                    >
+                      <TrendingUp className="mr-2 h-4 w-4" /> Tailor my CV
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => onTailorCoverLetter(jobId!)}
+                      aria-label={`Generate cover letter for ${job.title} at ${job.company_name}`}
+                    >
+                      <FileText className="mr-2 h-4 w-4" /> Generate cover letter
+                    </Button>
+                  </div>
+                  {/* Track Application — creates an application record for this vacancy */}
                   <Button
                     variant="outline"
-                    className="flex-1"
-                    onClick={() => onTailorCoverLetter(jobId!)}
-                    aria-label={`Generate cover letter for ${job.title} at ${job.company_name}`}
+                    className="w-full"
+                    onClick={() => void handleTrack()}
+                    disabled={
+                      tracking ||
+                      trackResult === "tracked" ||
+                      trackResult === "already_tracked"
+                    }
+                    aria-label={`Track application for ${job.title} at ${job.company_name}`}
                   >
-                    <FileText className="mr-2 h-4 w-4" /> Generate cover letter
+                    {tracking ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Tracking…</>
+                    ) : trackResult === "tracked" ? (
+                      <><Check className="mr-2 h-4 w-4" /> Application tracked</>
+                    ) : trackResult === "already_tracked" ? (
+                      <><Check className="mr-2 h-4 w-4" /> Already tracking</>
+                    ) : (
+                      <><Briefcase className="mr-2 h-4 w-4" /> Track application</>
+                    )}
                   </Button>
+                  {trackResult === "already_tracked" && (
+                    <p className="text-xs text-muted-foreground text-center">
+                      You are already tracking an application for this vacancy.
+                    </p>
+                  )}
+                  {trackResult === "error" && (
+                    <p className="text-xs text-destructive text-center">
+                      Unable to track application. Please try again.
+                    </p>
+                  )}
                 </div>
               </SheetFooter>
             </>

@@ -13,6 +13,7 @@ const navLinks = [
   { label: "Profile", to: "/profile" },
   { label: "Career Coach", to: "/coach" },
   { label: "Matches", to: "/matches" },
+  { label: "Applications", to: "/applications" },
   { label: "Admin", to: "/admin" },
 ];
 
